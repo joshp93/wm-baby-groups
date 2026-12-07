@@ -1,36 +1,149 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# West Midlands Baby Groups — spike
 
-## Getting Started
+A map of baby and toddler sessions across the seven West Midlands boroughs.
 
-First, run the development server:
+**This is a spike, not the finished product.** It proves the map, the layout, the
+filtering and the export formats against a hardcoded dataset that already has the
+shape the scraping pipeline will publish. There is no Firestore, no admin portal
+and no scraping here — see "Not in this spike" below.
+
+The 33 published listings are **fictional**. Venues are real places with
+approximate coordinates; the sessions, prices and phone numbers are made up. Every
+booking link points at `example.org`.
+
+If you are a coding agent, read `AGENTS.md` instead — it covers conventions and
+the traps in this codebase.
+
+## Run it
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run dev     # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+```bash
+npm run build && npm start
+```
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Useful scripts:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Script | What it does |
+| --- | --- |
+| `npm run typecheck` | `tsc --noEmit` |
+| `npm run lint` | ESLint |
+| `npm run visual` | Playwright screenshots of desktop/mobile into `TEMP/opencode/wm-shots` |
 
-## Learn More
+`predev` and `prebuild` copy two MapLibre worker files into `public/vendor/`.
+That is not optional — see "MapLibre worker" below.
 
-To learn more about Next.js, take a look at the following resources:
+## Stack and why
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+| Choice | Reason |
+| --- | --- |
+| Next.js 16 (App Router) | One app for the public map and, later, the admin portal and its server actions |
+| MapLibre GL JS + OpenFreeMap tiles | Genuinely free: no key, no view cap, commercial use allowed. No ToS restriction on caching, unlike Google Maps Platform |
+| Tailwind CSS v4 | Fast to iterate on the responsive layout |
+| `rrule` | Expands `FREQ=WEEKLY;BYDAY=WE` into real session dates |
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+MapLibre is loaded dynamically inside an effect, so the server bundle never
+touches `window`.
 
-## Deploy on Vercel
+## Data contract
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+`data/listings.json` is the important artifact. It is the denormalised snapshot
+shape the publish job will produce, and `lib/types.ts` documents it.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```jsonc
+{
+  "id": "bham-library-baby-rhymetime",
+  "title": "Baby Rhymetime",
+  "description": "Songs, rhymes and a short story ...",   // verbatim from the source
+  "schedule": {
+    "kind": "recurring",                 // or "oneoff"
+    "rrule": "FREQ=WEEKLY;BYDAY=WE",     // RFC 5545, no DTSTART line
+    "dtstart": "2026-01-07T10:00",       // Europe/London wall clock, no offset
+    "durationMins": 45,
+    "timezone": "Europe/London",
+    "termTimeOnly": true
+  },
+  "venue": {
+    "name": "Birmingham Central Library",
+    "addressLines": ["Centenary Square, Broad Street"],
+    "postcode": "B1 2ND",
+    "borough": "Birmingham",
+    "lat": 52.4796,
+    "lng": -1.9086
+  },
+  "price": { "label": "Free", "isFree": true },
+  "bookingUrl": "https://example.org/book/x",
+  "sourceUrl": "https://www.birmingham.gov.uk/libraries",
+  "sourceName": "Birmingham Libraries",
+  "contact": { "phone": "0121 303 4511" },   // only if present on the source
+  "tags": ["Rhyme time", "0-6 months", "Free", "Drop-in"],
+  "ages": { "minMonths": 0, "maxMonths": 24 },
+  "status": "published",                      // published | needs_review | expired
+  "lastVerifiedAt": "2026-12-04"
+}
+```
+
+Two details worth keeping:
+
+- **Wall-clock times.** `dtstart` is stored without an offset and interpreted as
+  UTC internally. 10:00 reads as 10:00 all year, with no DST arithmetic. The
+  `timezone` field carries the real zone for the eventual ICS export.
+- **`status` gates publication.** Records in `needs_review` and `expired` are
+  excluded from the map, the Google Maps layer and the counts, but counted in the sidebar
+  footer so withheld records are visible rather than silently dropped.
+
+## What works
+
+- Map with clustered pins, colour-coded by activity type, expanding on click.
+- Filters: free text, day, age band, free only, activity chips. Activity chips
+  are OR-ed; everything else is AND-ed.
+- Sessions listed by day over a rolling 14-day window, with "Today"/"Tomorrow"
+  headings.
+- Selecting a pin or a row opens a detail card with the next sessions, address,
+  cost, contact (when the source had one), source attribution and a
+  "checked N days ago" note.
+- Responsive: sidebar + map on desktop, map + in-flow list sheet on mobile.
+  The map reflows when the sheet opens instead of hiding behind it.
+- Exports: `/api/export.kml` — the "Download for Google Maps" button. 33
+  placemarks, importable into Google My Maps.
+
+## Not in this spike
+
+Deliberately absent, in build order:
+
+1. Firestore, the zod schema and the publish job that writes this snapshot.
+2. The scraping/extraction pipeline and the MCP servers it will use.
+3. Admin portal, review queue, GDPR delete/export, audit log.
+4. Organiser submissions and the "claim this listing" flow.
+5. Per-listing pages (`/listing/[id]`) and ICS calendar export.
+6. Term-time and school-holiday exceptions — `termTimeOnly` is stored but not
+   yet applied to the expanded dates.
+
+## Gotchas found during the spike
+
+**MapLibre worker.** MapLibre v6 resolves its source-processing worker from
+`import.meta.url`. Under Turbopack that points at a chunk directory with no worker
+in it, so no tiles render and the console shows "Worker failed to load". The fix,
+already wired up: copy `maplibre-gl-worker.mjs` and `maplibre-gl-shared.mjs` into
+`public/vendor/maplibre-gl/` (both files, same directory — the worker imports the
+shared module by relative path) and call `setWorkerUrl()` before creating the map.
+
+**Next 16 cache components.** `export const dynamic = "force-dynamic"` is rejected
+when cache components are enabled. The API routes call `await connection()` from
+`next/server` instead.
+
+**Portrait framing.** Fitting a wide region into a tall phone viewport zooms out
+until half of Staffordshire is on screen. `fitToData()` widens the latitude span to
+match the container's aspect ratio (corrected by `1/cos(lat)` for Mercator), so the
+region fills the width and the extra space is vertical.
+
+**MapLibre resize.** Resizing keeps the north-west corner steady in v6, which moved
+the centre when the sheet opened. The resize observer restores the previous centre.
+
+## Next step
+
+Birmingham Family Information Service end to end: fetch, extract, geocode to the
+`venue` shape above, write a snapshot, and diff the result against this demo data.

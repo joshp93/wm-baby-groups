@@ -15,3 +15,107 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+
+---
+
+# Working in this repository
+
+## What this is
+
+A map of baby and toddler sessions across the seven West Midlands boroughs.
+
+It is at **spike stage**: the UI is built and driven by a hardcoded snapshot in
+`data/listings.json`. There is no Firestore, no scraping pipeline, no admin
+portal and no authentication yet. Those are the next phases; do not assume they
+exist.
+
+The demo listings are **fictional**. Venues are real places with approximate
+coordinates; sessions, prices and phone numbers are invented, and booking links
+point at `example.org`. Never treat them as real data, and never add real
+listings to that file — the pipeline will write the snapshot instead.
+
+## Commands
+
+```bash
+npm run dev        # http://localhost:3000
+npm run build      # prebuild copies MapLibre worker assets
+npm start
+npm run lint
+npm run typecheck
+npm run visual     # Playwright screenshots; needs the app on :3000 and Chrome
+```
+
+`npm run visual` writes PNGs to `%TEMP%/opencode/wm-shots` and prints session
+counts plus KML assertions. It is the fastest way to check a layout change.
+
+## Where things live
+
+| Path | Responsibility |
+| --- | --- |
+| `app/page.tsx` | Page shell and header (server component) |
+| `app/api/export.kml/route.ts` | "Download for Google Maps" KML export |
+| `components/map-app.tsx` | Owns filter and selection state, desktop/mobile layout |
+| `components/map-canvas.tsx` | MapLibre lifecycle, sources, layers, map events |
+| `components/filter-bar.tsx` | Search, day, age, free and activity filters |
+| `components/occurrence-list.tsx` | Sessions grouped by day |
+| `components/listing-card.tsx` | One session row |
+| `components/listing-detail.tsx` | Detail card for a selected listing |
+| `lib/types.ts` | **The data contract.** Authoritative |
+| `lib/schedule.ts` | RRULE expansion and human-readable schedule text |
+| `lib/listings.ts` | Load, filter, sort and format sessions |
+| `lib/geojson.ts` | Collapses occurrences to one pin per listing |
+| `lib/kml.ts` | KML document builder |
+| `lib/tags.ts` | Controlled tag vocabulary and pin colours |
+| `lib/use-mounted.ts` | Keeps date-dependent UI out of prerendered HTML |
+| `scripts/copy-maplibre-worker.mjs` | Required build step (see gotchas) |
+
+## Rules that matter
+
+**Times are wall-clock.** `schedule.dtstart` is stored as `2026-01-07T10:00`
+with no offset, and parsed as if it were UTC so the clock face never shifts with
+DST. Every formatter must pass `timeZone: "UTC"`. Do not "fix" this by
+converting to a real zone; the ICS export is where the zone gets applied.
+
+**Status gates publication.** Anything that is not `published` must stay off the
+map, out of the KML and out of the result count. It should still appear in the
+withheld count in the sidebar footer. If you add a new surface, apply the same
+rule.
+
+**Tags come from `lib/tags.ts`.** Do not invent tag strings in data or
+components; add them to the vocabulary so the tagger and the UI stay in step.
+
+**Verbatim copy.** Descriptions are taken from the source listing, not written by
+the app. Do not paraphrase them in the UI.
+
+**API routes and cache components.** Next 16 has cache components enabled, so
+`export const dynamic = "force-dynamic"` fails the build. Call
+`await connection()` from `next/server` inside the handler instead.
+
+**MapLibre is client-only.** The library is imported inside an effect, never at
+module scope. `setWorkerUrl()` must be called before the first `Map` is
+constructed.
+
+**Styling.** Tailwind v4 with the stone/teal palette in `app/globals.css`. The app
+is light-mode only; the generated dark-mode media query was removed on purpose.
+
+## Gotchas
+
+1. **MapLibre worker.** v6 resolves its worker from `import.meta.url`, which under
+   Turbopack points at a chunk directory with no worker in it — tiles silently
+   fail to render. `scripts/copy-maplibre-worker.mjs` copies
+   `maplibre-gl-worker.mjs` and `maplibre-gl-shared.mjs` to
+   `public/vendor/maplibre-gl/` (both, same directory), and `map-canvas.tsx`
+   points `setWorkerUrl()` at it. This runs in `predev`/`prebuild`.
+2. **Portrait framing.** Fitting a wide region into a tall viewport zooms out to
+   half of Staffordshire. `fitToData()` widens the latitude span to match the
+   container aspect, corrected by `1/cos(lat)` for Mercator.
+3. **Resize loses the centre.** MapLibre keeps the north-west corner steady on
+   resize, so the resize observer saves and restores the centre.
+4. **ESLint** ignores `public/vendor/**` because those are minified vendor files.
+
+## Change checklist
+
+1. `npm run lint && npm run typecheck && npm run build`
+2. `npm run visual`, then look at the screenshots — layout regressions here are
+   invisible to type checking.
+3. Leave the working tree unstaged unless asked to commit.

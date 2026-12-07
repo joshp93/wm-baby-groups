@@ -1,0 +1,194 @@
+import rawListings from "@/data/listings.json";
+import type { AgeRange, Filters, Listing, Occurrence } from "./types";
+
+/** Days of sessions shown on the map at once. */
+export const WINDOW_DAYS = 14;
+
+const listings = rawListings as Listing[];
+
+const timeFormatter = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "UTC",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+const weekdayFormatter = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "UTC",
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+});
+
+export const DAY_LABELS = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
+
+export const AGE_BANDS: Array<{ id: string; label: string; range: AgeRange }> = [
+  { id: "0-6m", label: "0–6 mths", range: { minMonths: 0, maxMonths: 6 } },
+  { id: "6-12m", label: "6–12 mths", range: { minMonths: 6, maxMonths: 12 } },
+  { id: "1-2y", label: "1–2 yrs", range: { minMonths: 12, maxMonths: 24 } },
+  { id: "2-4y", label: "2–4 yrs", range: { minMonths: 24, maxMonths: 48 } },
+];
+
+/**
+ * Returns the seed dataset. In production this is the published snapshot
+ * produced by the pipeline, not a bundled JSON file.
+ *
+ * @returns Every listing, in store order.
+ */
+export function getAllListings(): Listing[] {
+  return listings;
+}
+
+/**
+ * Counts records by review state so the UI can show what is withheld.
+ *
+ * @param records Listings to count.
+ * @returns Counts per status.
+ */
+export function countByStatus(records: Listing[]): Record<string, number> {
+  return records.reduce<Record<string, number>>((acc, listing) => {
+    acc[listing.status] = (acc[listing.status] ?? 0) + 1;
+    return acc;
+  }, {});
+}
+
+/**
+ * Extracts the day of the week for a wall-clock date (0 = Sunday).
+ *
+ * @param date Wall-clock date.
+ * @returns Numeric weekday.
+ */
+export function weekdayOf(date: Date): number {
+  return date.getUTCDay();
+}
+
+/**
+ * Formats the start time of a session.
+ *
+ * @param date Wall-clock date.
+ * @returns 24-hour time, e.g. `10:00`.
+ */
+export function formatTime(date: Date): string {
+  return timeFormatter.format(date);
+}
+
+/**
+ * Formats a session's start and end times.
+ *
+ * @param start Wall-clock start.
+ * @param end Wall-clock end.
+ * @returns A range, e.g. `10:00–10:45`.
+ */
+export function formatTimeRange(start: Date, end: Date): string {
+  return `${timeFormatter.format(start)}–${timeFormatter.format(end)}`;
+}
+
+/**
+ * Produces a human heading for a group of sessions.
+ *
+ * @param date Wall-clock date.
+ * @param today Reference date used for "Today"/"Tomorrow".
+ * @returns Heading text.
+ */
+export function formatDayHeading(date: Date, today: Date): string {
+  const dayDiff = Math.round(
+    (startOfDay(date).getTime() - startOfDay(today).getTime()) / 86_400_000,
+  );
+
+  if (dayDiff === 0) return "Today";
+  if (dayDiff === 1) return "Tomorrow";
+  return weekdayFormatter.format(date);
+}
+
+/**
+ * Trims a date down to midnight so day comparisons ignore the clock.
+ *
+ * @param date Date to normalise.
+ * @returns A new Date at 00:00 UTC.
+ */
+export function startOfDay(date: Date): Date {
+  return new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
+  );
+}
+
+/**
+ * Describes how recently a record was checked against its source.
+ *
+ * @param isoDate Verification date, `yyyy-mm-dd`.
+ * @param today Reference date.
+ * @returns Text such as `Checked 3 days ago`.
+ */
+export function formatVerified(isoDate: string, today: Date): string {
+  const verified = new Date(`${isoDate}T00:00:00Z`);
+  const days = Math.round(
+    (startOfDay(today).getTime() - verified.getTime()) / 86_400_000,
+  );
+
+  if (days <= 0) return "Checked today";
+  if (days === 1) return "Checked yesterday";
+  return `Checked ${days} days ago`;
+}
+
+/**
+ * Applies the UI filters to a list of sessions.
+ *
+ * Activity chips are OR-ed; age, day, price and text filters are AND-ed.
+ *
+ * @param occurrences Sessions to filter.
+ * @param filters Active filter state.
+ * @returns Sessions that match every active constraint.
+ */
+export function filterOccurrences(
+  occurrences: Occurrence[],
+  filters: Filters,
+): Occurrence[] {
+  const query = filters.query.trim().toLowerCase();
+  const band = filters.ageBand
+    ? AGE_BANDS.find((candidate) => candidate.id === filters.ageBand)
+    : undefined;
+
+  return occurrences.filter(({ listing, start }) => {
+    if (filters.day !== null && weekdayOf(start) !== filters.day) return false;
+    if (filters.freeOnly && !listing.price.isFree) return false;
+
+    if (band) {
+      const overlaps =
+        listing.ages.minMonths < band.range.maxMonths &&
+        listing.ages.maxMonths > band.range.minMonths;
+      if (!overlaps) return false;
+    }
+
+    if (
+      filters.tags.length > 0 &&
+      !filters.tags.some((tag) => listing.tags.includes(tag))
+    ) {
+      return false;
+    }
+
+    if (query) {
+      const haystack = [
+        listing.title,
+        listing.description,
+        listing.venue.name,
+        listing.venue.borough,
+        listing.venue.postcode,
+        listing.sourceName,
+        ...listing.tags,
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!haystack.includes(query)) return false;
+    }
+
+    return true;
+  });
+}

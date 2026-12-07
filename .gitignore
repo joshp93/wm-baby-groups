@@ -39,3 +39,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# generated MapLibre worker assets (copied by scripts/copy-maplibre-worker.mjs)
+/public/vendor/maplibre-gl/
+

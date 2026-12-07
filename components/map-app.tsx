@@ -1,0 +1,181 @@
+"use client";
+
+import { useCallback, useMemo, useState } from "react";
+import { buildFeatures } from "@/lib/geojson";
+import {
+  countByStatus,
+  filterOccurrences,
+  getAllListings,
+  WINDOW_DAYS,
+} from "@/lib/listings";
+import { buildOccurrences } from "@/lib/schedule";
+import type { Filters } from "@/lib/types";
+import { useMounted } from "@/lib/use-mounted";
+import { FilterBar } from "./filter-bar";
+import { ListingDetail } from "./listing-detail";
+import { MapCanvas } from "./map-canvas";
+import { OccurrenceList } from "./occurrence-list";
+
+const EMPTY_FILTERS: Filters = {
+  query: "",
+  day: null,
+  ageBand: null,
+  freeOnly: false,
+  tags: [],
+};
+
+/**
+ * Composes the map, filters, results list and detail card, and owns the
+ * selection and filter state shared between them.
+ *
+ * @returns The interactive map application.
+ */
+export function MapApp() {
+  const mounted = useMounted();
+  const today = useMemo(() => (mounted ? new Date() : null), [mounted]);
+  const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
+
+  const listings = useMemo(() => getAllListings(), []);
+  const statusCounts = useMemo(() => countByStatus(listings), [listings]);
+
+  const published = useMemo(
+    () => listings.filter((listing) => listing.status === "published"),
+    [listings],
+  );
+
+  const occurrences = useMemo(
+    () => (today ? buildOccurrences(published, today, WINDOW_DAYS) : []),
+    [published, today],
+  );
+
+  const visible = useMemo(
+    () => filterOccurrences(occurrences, filters),
+    [occurrences, filters],
+  );
+
+  const features = useMemo(() => buildFeatures(visible), [visible]);
+
+  const selectedListing = selectedId
+    ? (listings.find((listing) => listing.id === selectedId) ?? null)
+    : null;
+
+  const selectedSessions = useMemo(
+    () =>
+      selectedId
+        ? occurrences.filter((occurrence) => occurrence.listing.id === selectedId)
+        : [],
+    [occurrences, selectedId],
+  );
+
+  const handleSelect = useCallback((id: string | null) => {
+    setSelectedId(id);
+    if (id) setSheetOpen(false);
+  }, []);
+
+  const handleFilterChange = useCallback((patch: Partial<Filters>) => {
+    setSelectedId(null);
+    setFilters((current) => ({ ...current, ...patch }));
+  }, []);
+
+  const handleReset = useCallback(() => {
+    setSelectedId(null);
+    setFilters(EMPTY_FILTERS);
+  }, []);
+
+  const results = (
+    <OccurrenceList
+      occurrences={visible}
+      today={today}
+      selectedId={selectedId}
+      onSelect={handleSelect}
+    />
+  );
+
+  return (
+    <div className="flex h-full min-h-0">
+      <aside className="hidden w-[400px] shrink-0 flex-col border-r border-stone-200 bg-white lg:flex xl:w-[440px]">
+        <FilterBar
+          filters={filters}
+          resultCount={visible.length}
+          onChange={handleFilterChange}
+          onReset={handleReset}
+        />
+        <div className="min-h-0 flex-1 overflow-y-auto">{results}</div>
+        <footer className="border-t border-stone-200 bg-stone-50 px-4 py-2 text-[11px] text-stone-500">
+          {statusCounts.needs_review ?? 0} records withheld pending review
+        </footer>
+      </aside>
+
+      <div className="relative flex min-w-0 flex-1 flex-col">
+        <div className="relative min-h-0 flex-1">
+          <MapCanvas
+            features={features}
+            selectedId={selectedId}
+            onSelect={handleSelect}
+          />
+
+          {selectedListing && today ? (
+            <div className="pointer-events-none absolute bottom-4 left-4 z-30 hidden max-h-[calc(100%-2rem)] w-[380px] lg:block">
+              <div className="pointer-events-auto max-h-full">
+                <ListingDetail
+                  listing={selectedListing}
+                  sessions={selectedSessions}
+                  today={today}
+                  onClose={() => handleSelect(null)}
+                />
+              </div>
+            </div>
+          ) : null}
+
+          {selectedListing && today ? (
+            <div className="absolute inset-x-0 bottom-0 z-30 h-[58dvh] p-3 lg:hidden">
+              <ListingDetail
+                listing={selectedListing}
+                sessions={selectedSessions}
+                today={today}
+                onClose={() => handleSelect(null)}
+              />
+            </div>
+          ) : null}
+        </div>
+
+        {selectedListing ? null : (
+          <div className="z-20 shrink-0 lg:hidden">
+            <div className="rounded-t-2xl border-t border-stone-200 bg-white shadow-[0_-8px_30px_-12px_rgba(28,25,23,0.35)]">
+              <button
+                type="button"
+                onClick={() => setSheetOpen((open) => !open)}
+                aria-expanded={sheetOpen}
+                className="flex w-full items-center justify-between gap-3 px-4 py-3"
+              >
+                <span className="flex items-center gap-2">
+                  <span className="h-1 w-8 rounded-full bg-stone-300" />
+                  <span className="text-sm font-semibold text-stone-900">
+                    {visible.length} {visible.length === 1 ? "session" : "sessions"}
+                  </span>
+                </span>
+                <span className="text-xs font-medium text-teal-700">
+                  {sheetOpen ? "Hide list" : "Show list"}
+                </span>
+              </button>
+
+              {sheetOpen ? (
+                <div className="max-h-[52dvh] overflow-y-auto border-t border-stone-200">
+                  <FilterBar
+                    filters={filters}
+                    resultCount={visible.length}
+                    onChange={handleFilterChange}
+                    onReset={handleReset}
+                  />
+                  {results}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
