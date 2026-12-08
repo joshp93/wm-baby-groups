@@ -82,6 +82,8 @@ counts plus KML assertions. It is the fastest way to check a layout change.
 | `pipeline/run.ts` | CLI that runs one source end to end |
 | `pipeline/extract/` | Per-source extractors (`birmingham.ts` is the reference) |
 | `briefs/` | Agent briefs, one per source |
+| `firebase.json` | Hosting + Firestore config for the `wm-baby-groups` project |
+| `firestore.rules` | Deny-all: clients never read or write Firestore |
 | `scripts/copy-maplibre-worker.mjs` | Required build step (see gotchas) |
 
 ## Rules that matter
@@ -105,6 +107,11 @@ Incomplete records publish and are flagged instead.
 `.cache/` are pipeline outputs and are gitignored. Never hand-edit them; change
 the extractor or the brief. The snapshot is gitignored because it can contain
 organiser phone numbers and email addresses — do not "fix" that by committing it.
+
+**The public app is a static export.** `next.config.ts` sets
+`output: "export"` and builds to `out/`. There are no API routes and no server
+actions there; the KML is a static asset written by `npm run snapshot`. Anything
+needing a server belongs in the admin app, and means moving to App Hosting.
 
 **Human decisions outrank the extractor.** `pipeline/store/merge.ts` is the only
 place that resolves `overrides` and `review.status`. A rejected record stays
@@ -142,6 +149,9 @@ is light-mode only; the generated dark-mode media query was removed on purpose.
 3. **Resize loses the centre.** MapLibre keeps the north-west corner steady on
    resize, so the resize observer saves and restores the centre.
 4. **ESLint** ignores `public/vendor/**` because those are minified vendor files.
+5. **`cacheComponents` cannot be combined with `output: "export"`.** Static
+   export wins for the public app, so that flag is off. Re-enable it only with a
+   server-rendered build.
 
 ## Change checklist
 

@@ -58,3 +58,11 @@ next-env.d.ts
 /firestore-debug.log
 /.firebase/
 
+
+# static export
+/out/
+
+
+# generated KML
+/public/listings.kml
+

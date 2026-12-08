@@ -47,7 +47,8 @@ export default function Home() {
 
         <nav className="ml-auto flex shrink-0 items-center gap-2">
           <a
-            href="/api/export.kml"
+            href="/listings.kml"
+            download="west-midlands-baby-groups.kml"
             className="flex items-center gap-1.5 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800"
           >
             <svg viewBox="0 0 20 20" aria-hidden="true" className="size-3.5 sm:hidden">
@@ -72,3 +73,4 @@ export default function Home() {
     </div>
   );
 }
+

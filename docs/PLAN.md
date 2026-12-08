@@ -43,7 +43,7 @@ stays off the map.
 
 | Decision | Choice | Why |
 | --- | --- | --- |
-| Hosting | Next.js on Firebase App Hosting | One app for public site and admin; native support; static snapshot keeps reads cheap |
+| Hosting | Static export on Firebase Hosting; App Hosting for the admin later | The public site has no server requirement, so static is free and simple. The admin needs server-side writes, which is when App Hosting earns its keep |
 | Scheduling | GCP only: Cloud Scheduler → Cloud Run Jobs | Same project as Firestore and Hosting; no cross-cloud auth |
 | System of record | Firestore | Cheap, no-ops, good enough for ~10k records |
 | Public read path | Pre-built snapshot on Hosting CDN, not Firestore reads | Free at any traffic level, cacheable, and the snapshot doubles as the KML source |
@@ -577,14 +577,21 @@ M1 and M2 together are the critical path; everything after is additive.
   (20 of them because a row lists several time ranges), 1 skipped for a
   postcode that no longer exists. Also shipped: vocabulary tagging, one row per
   listing in the site, and the snapshot/fixture split.
-- **M2 in progress, storage and diffing shipped.** A `Store` interface with two
+- **M2 complete.** A `Store` interface with two
   backends (JSON file for local runs and tests, Firestore via the Admin SDK),
   merge that preserves `overrides` and review decisions, two-miss expiry with
   restore, run diffs persisted per run, and `npm run snapshot` publishing from
   the store rather than from files. Verified twice: a second run over unchanged
   data reports `+0 ~0 -0 135 unchanged`, on both backends.
-- **Outstanding for M2:** first deploy to Firebase App Hosting (needs the
-  project), and moving the app's static snapshot upload into that deploy.
+- **Deployed.** `wm-baby-groups` now runs as a static export on Firebase
+  Hosting (<https://wm-baby-groups.web.app>), with Firestore created in
+  `europe-west2` and deny-all rules. The choice of static export over App
+  Hosting is deliberate: the public site needs no server, and App Hosting
+  returns when the admin portal does.
+- **Known gap:** the pipeline cannot write to the deployed Firestore yet —
+  the Admin SDK needs application-default credentials (`gcloud`, not installed
+  here). Local runs use the file store; production writes belong with the
+  scheduled Cloud Run job in M8.
 - **Outstanding for M1:** the Sandwell vision extractor (needs a model key), an
   MCP transport (the tools are plain modules today), and the golden-set eval
   harness.

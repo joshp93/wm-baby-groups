@@ -2,7 +2,7 @@ import { chromium } from "playwright-core";
 import { mkdirSync } from "node:fs";
 
 const OUT = process.env.SHOT_DIR ?? "C:/Users/Joshu/AppData/Local/Temp/opencode/wm-shots";
-const BASE = "http://localhost:3000";
+const BASE = process.env.BASE_URL ?? "http://localhost:3000";
 mkdirSync(OUT, { recursive: true });
 
 const messages = [];
@@ -83,7 +83,7 @@ await mobile.page.waitForTimeout(1200);
 await mobile.page.screenshot({ path: `${OUT}/06-mobile-detail.png` });
 await mobile.context.close();
 
-const kmlResponse = await fetch(`${BASE}/api/export.kml`);
+const kmlResponse = await fetch(`${BASE}/listings.kml`);
 const kml = await kmlResponse.text();
 console.log(
   "kml:",
@@ -102,3 +102,4 @@ for (const error of [...new Set(errors)]) console.log(" -", error.slice(0, 400))
 
 await browser.close();
 console.log("\nshots in", OUT);
+

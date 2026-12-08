@@ -78,7 +78,8 @@ async function main(): Promise<void> {
   }
 
   const output = flags.out ?? DEFAULT_OUTPUT;
-  writeAppSnapshot(ListingSchema.array().parse(listings), output);
+  const validated = ListingSchema.array().parse(listings);
+  writeAppSnapshot(validated, output);
 
   const published = listings.filter((listing) => listing.status === "published");
   const withheld = listings.length - published.length;

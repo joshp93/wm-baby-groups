@@ -33,8 +33,18 @@ npm run dev     # http://localhost:3000
 ```
 
 ```bash
-npm run build && npm start
+npm run build && npm start   # exports to out/ and serves it
 ```
+
+Deployed at <https://wm-baby-groups.web.app>.
+
+```bash
+npm run deploy   # snapshot → build → hosting + firestore rules
+```
+
+The project is `wm-baby-groups` (see `.firebaserc`). Firestore lives in
+`europe-west2`, and `firestore.rules` denies all client access — the site reads a
+static snapshot, and only the Admin SDK writes.
 
 Useful scripts:
 
@@ -44,7 +54,9 @@ Useful scripts:
 | `npm run lint` | ESLint |
 | `npm test` | Pipeline unit tests (node:test via tsx) |
 | `npm run ingest` | Runs a source through the pipeline (see below) |
-| `npm run snapshot` | Writes the site's snapshot from generated sources |
+| `npm run snapshot` | Writes the site's snapshot and `public/listings.kml` |
+| `npm run deploy` | Snapshot, build, deploy hosting and Firestore rules |
+| `npm run emulators` | Firestore emulator on :8080 |
 | `npm run visual` | Playwright screenshots of desktop/mobile into `TEMP/opencode/wm-shots` |
 
 `predev` and `prebuild` copy two MapLibre worker files into `public/vendor/`.
@@ -71,6 +83,10 @@ you are running `npm run dev`.
 Records are tagged during ingest, from the approved vocabulary in `lib/tags.ts`
 plus the source's own category label. The list shows one row per listing with
 its schedule; sessions are expanded only in the detail card and the map.
+
+`npm run snapshot` also writes `public/listings.kml` as part of `prebuild`, so the
+"Download for Google Maps" button always reflects the active snapshot — including
+a fresh clone running on the fixture.
 
 ### Store and diffing
 
@@ -134,6 +150,7 @@ WM_AGENT_API_KEY=... WM_AGENT_MODEL=... npx tsx pipeline/run.ts \
 | Choice | Reason |
 | --- | --- |
 | Next.js 16 (App Router) | One app for the public map and, later, the admin portal and its server actions |
+| Firebase Hosting (static export) | The public site needs no server: `out/` is plain files on a free CDN, and the KML ships as an asset. App Hosting returns when the admin needs server-side writes |
 | MapLibre GL JS + OpenFreeMap tiles | Genuinely free: no key, no view cap, commercial use allowed. No ToS restriction on caching, unlike Google Maps Platform |
 | Tailwind CSS v4 | Fast to iterate on the responsive layout |
 | `rrule` | Expands `FREQ=WEEKLY;BYDAY=WE` into real session dates |
