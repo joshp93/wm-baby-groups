@@ -78,6 +78,7 @@ counts plus KML assertions. It is the fastest way to check a layout change.
 | `data/demo-listings.json` | Committed fixture: 36 fictional records |
 | `data/listings.json` | Published snapshot. Gitignored — may hold contact details |
 | `pipeline/` | Ingest: fetch, extract, geocode, gate, report |
+| `pipeline/store/` | Persistence: merge, expiry, file and Firestore backends |
 | `pipeline/run.ts` | CLI that runs one source end to end |
 | `pipeline/extract/` | Per-source extractors (`birmingham.ts` is the reference) |
 | `briefs/` | Agent briefs, one per source |
@@ -104,6 +105,11 @@ Incomplete records publish and are flagged instead.
 `.cache/` are pipeline outputs and are gitignored. Never hand-edit them; change
 the extractor or the brief. The snapshot is gitignored because it can contain
 organiser phone numbers and email addresses — do not "fix" that by committing it.
+
+**Human decisions outrank the extractor.** `pipeline/store/merge.ts` is the only
+place that resolves `overrides` and `review.status`. A rejected record stays
+rejected, an approved one stays published, and neither is expired by a missed
+run. Do not re-derive status anywhere else.
 
 **Tags come from `lib/tags.ts`.** Do not invent tag strings in data or
 components; add them to the vocabulary so the tagger and the UI stay in step.

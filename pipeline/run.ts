@@ -10,6 +10,9 @@ import { idFromSourceRef, listingIdFor } from "./identity";
 import { boroughFromDistrict, decidePublication } from "./publication";
 import { buildSchedule } from "./schedule-build";
 import { getSource, SOURCES, type SourceConfig } from "./sources";
+import { createStore, resolveStoreConfig } from "./store";
+import { markMissing, mergeListing } from "./store/merge";
+import type { RunDiff } from "./store/types";
 import { tagListing } from "./tagging";
 
 interface CliOptions {
@@ -17,30 +20,9 @@ interface CliOptions {
   fresh: boolean;
   limit: number | null;
   extractor: "default" | "deterministic" | "agent";
-}
-
-interface RunReport {
-  sourceId: string;
-  generatedAt: string;
-  document: {
-    url: string;
-    status: number;
-    bytes: number;
-    fromCache: boolean;
-    sha256: string;
-  };
-  counts: {
-    extracted: number;
-    published: number;
-    needsReview: number;
-    flagged: number;
-    rejected: number;
-    skipped: number;
-    duplicates: number;
-  };
-  reviewReasons: Record<string, number>;
-  flagReasons: Record<string, number>;
-  skippedRows: SkippedRow[];
+  store?: string;
+  storeFile?: string;
+  project?: string;
 }
 
 /**
@@ -66,6 +48,12 @@ function parseArgs(argv: string[]): CliOptions {
     } else if (argument.startsWith("--extractor=")) {
       const value = argument.slice("--extractor=".length);
       if (value === "deterministic" || value === "agent") options.extractor = value;
+    } else if (argument.startsWith("--store=")) {
+      options.store = argument.slice("--store=".length);
+    } else if (argument.startsWith("--store-file=")) {
+      options.storeFile = argument.slice("--store-file=".length);
+    } else if (argument.startsWith("--project=")) {
+      options.project = argument.slice("--project=".length);
     } else if (argument === "--list") {
       for (const source of Object.values(SOURCES)) {
         console.log(`${source.id} [${source.type}] enabled=${source.enabled}`);
@@ -127,7 +115,7 @@ async function extract(
  * Resolves a postcode once per run.
  *
  * @param postcode Normalised postcode.
- * @param cache Run-level cache and the caller's geocoder.
+ * @param cache Run-level cache.
  * @returns Geo result or null.
  */
 async function resolvePostcode(
@@ -149,7 +137,7 @@ async function resolvePostcode(
  * @param source Source it came from.
  * @param geo Geocoded postcode.
  * @param borough Borough confirmed from the geocoder or the source.
- * @returns A listing plus the reasons behind its status.
+ * @returns A listing plus the reasons behind its status, or null when invalid.
  */
 function buildListing(
   record: ExtractedRecord,
@@ -206,17 +194,17 @@ function buildListing(
   };
 
   const validated = ListingSchema.safeParse(listing);
+  if (!validated.success) return null;
+
   const decision = decidePublication({
     hasSchedule: Boolean(schedule),
     geo,
     availability: "public",
-    schemaValid: validated.success,
+    schemaValid: true,
     locationPrecision: listing.locationPrecision ?? "postcode",
     hasAgeRange: Boolean(record.ages),
     extractorReview: record.needsReview ? record.reviewReasons : [],
   });
-
-  if (!validated.success) return null;
 
   return {
     listing: {
@@ -233,9 +221,8 @@ function buildListing(
 }
 
 /**
- * Runs one source through fetch, extract, geocode and the publication gate.
- *
- * @returns The generated listings and a report.
+ * Runs one source through fetch, extract, geocode, the publication gate and
+ * the store, then reports what changed since the previous run.
  */
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
@@ -245,6 +232,11 @@ async function main(): Promise<void> {
     console.error(`unknown source: ${options.source}`);
     process.exit(1);
   }
+
+  const storeConfig = resolveStoreConfig(options);
+  const store = createStore(storeConfig);
+  const startedAt = new Date().toISOString();
+  const runId = `${source.id}-${startedAt.replace(/[:.]/g, "-")}`;
 
   console.log(`source      ${source.id} (${source.type})`);
   const document: FetchedDocument = await fetchDocument(source.url, {
@@ -260,36 +252,26 @@ async function main(): Promise<void> {
     ? extraction.records.slice(0, options.limit)
     : extraction.records;
 
+  const previous = new Map(
+    (await store.listBySource(source.id)).map((record) => [record.id, record]),
+  );
+
   const postcodeCache = new Map<string, GeoResult | null>();
-  const listings = new Map<string, Listing>();
-  const report: RunReport = {
-    sourceId: source.id,
-    generatedAt: new Date().toISOString(),
-    document: {
-      url: document.url,
-      status: document.status,
-      bytes: document.bytes,
-      fromCache: document.fromCache,
-      sha256: document.sha256,
-    },
-    counts: {
-      extracted: records.length,
-      published: 0,
-      needsReview: 0,
-      flagged: 0,
-      rejected: 0,
-      skipped: extraction.skipped.length,
-      duplicates: 0,
-    },
-    reviewReasons: {},
-    flagReasons: {},
-    skippedRows: extraction.skipped,
-  };
+  const seen = new Set<string>();
+  const reviewReasons: Record<string, number> = {};
+  const flagReasons: Record<string, number> = {};
+  const added: string[] = [];
+  const changed: Array<{ id: string; fields: string[] }> = [];
+  let unchanged = 0;
+  let duplicates = 0;
+  let rejected = 0;
+  let published = 0;
+  let needsReview = 0;
+  let flagged = 0;
 
   for (const record of records) {
     if (!record.postcode) {
-      report.counts.skipped += 1;
-      report.skippedRows.push({
+      extraction.skipped.push({
         sourceRef: record.sourceRef,
         reason: "no postcode",
         detail: record.venueName,
@@ -299,8 +281,7 @@ async function main(): Promise<void> {
 
     const geo = await resolvePostcode(record.postcode, postcodeCache);
     if (!geo) {
-      report.counts.skipped += 1;
-      report.skippedRows.push({
+      extraction.skipped.push({
         sourceRef: record.sourceRef,
         reason: "postcode did not resolve",
         detail: record.postcode,
@@ -310,8 +291,7 @@ async function main(): Promise<void> {
 
     const borough = boroughFromDistrict(geo.district) ?? source.borough;
     if (!borough) {
-      report.counts.skipped += 1;
-      report.skippedRows.push({
+      extraction.skipped.push({
         sourceRef: record.sourceRef,
         reason: "could not determine borough",
         detail: geo.district,
@@ -321,64 +301,115 @@ async function main(): Promise<void> {
 
     const built = buildListing(record, source, geo, borough);
     if (!built) {
-      report.counts.rejected += 1;
+      rejected += 1;
       continue;
     }
 
-    if (listings.has(built.listing.id)) {
-      report.counts.duplicates += 1;
+    if (seen.has(built.listing.id)) {
+      duplicates += 1;
       continue;
     }
 
-    listings.set(built.listing.id, built.listing);
+    const merged = mergeListing({
+      existing: previous.get(built.listing.id) ?? null,
+      incoming: built.listing,
+      sourceId: source.id,
+      runId,
+      now: startedAt,
+    });
 
-    if (built.listing.status === "published") {
-      report.counts.published += 1;
-      if (built.listing.flagged) report.counts.flagged += 1;
-    } else {
-      report.counts.needsReview += 1;
-    }
+    await store.put(merged.stored);
+    seen.add(built.listing.id);
 
-    tally(report.reviewReasons, built.reviewReasons);
-    tally(report.flagReasons, built.flagReasons);
+    if (merged.change === "added") added.push(built.listing.id);
+    else if (merged.change === "changed") {
+      changed.push({ id: built.listing.id, fields: merged.fields });
+    } else unchanged += 1;
+
+    const status = merged.stored.listing.status;
+    if (status === "published") published += 1;
+    if (status === "needs_review") needsReview += 1;
+    if (status === "rejected") rejected += 1;
+    if (merged.stored.listing.flagged) flagged += 1;
+
+    tally(reviewReasons, built.reviewReasons);
+    tally(flagReasons, built.flagReasons);
   }
+
+  const missing: string[] = [];
+  const expired: string[] = [];
+
+  if (!options.limit) {
+    for (const [id, stored] of previous) {
+      if (seen.has(id)) continue;
+      const result = markMissing(stored, runId, startedAt);
+      await store.put(result.stored);
+      missing.push(id);
+      if (result.justExpired) expired.push(id);
+    }
+  }
+
+  const diff: RunDiff = {
+    runId,
+    sourceId: source.id,
+    sourceName: source.name,
+    generatedAt: startedAt,
+    documentHash: document.sha256,
+    added,
+    changed,
+    missing,
+    expired,
+    unchanged,
+    counts: {
+      seen: seen.size,
+      published,
+      needsReview,
+      flagged,
+      rejected,
+    },
+  };
+
+  await store.saveRun(diff);
 
   const outputDirectory = "data/generated";
   mkdirSync(outputDirectory, { recursive: true });
-  const listingsFile = join(outputDirectory, `${source.id}.json`);
   const reportFile = join(outputDirectory, `${source.id}.report.json`);
-
   writeFileSync(
-    listingsFile,
+    reportFile,
     JSON.stringify(
-      {
-        generatedAt: report.generatedAt,
-        sourceId: source.id,
-        listings: [...listings.values()],
-      },
+      { diff, document: { url: document.url, status: document.status }, skipped: extraction.skipped, reviewReasons, flagReasons },
       null,
       2,
     ),
   );
-  writeFileSync(reportFile, JSON.stringify(report, null, 2));
 
   console.log(
-    `records     ${report.counts.extracted} extracted, ` +
-      `${report.counts.published} published (${report.counts.flagged} flagged), ` +
-      `${report.counts.needsReview} needs review, ` +
-      `${report.counts.skipped} skipped, ${report.counts.duplicates} duplicates`,
+    `records     ${records.length} extracted, ${published} published ` +
+      `(${flagged} flagged), ${needsReview} needs review, ` +
+      `${extraction.skipped.length} skipped, ${duplicates} duplicates`,
+  );
+  console.log(
+    `store       ${storeConfig.kind} ${storeConfig.kind === "file" ? storeConfig.filePath : storeConfig.projectId}`,
+  );
+  console.log(
+    `diff        +${added.length} added, ~${changed.length} changed, ` +
+      `-${missing.length} missing, ${expired.length} expired, ${unchanged} unchanged`,
   );
 
-  for (const [reason, count] of Object.entries(report.reviewReasons)) {
+  if (options.limit) {
+    console.log("            --limit set: skipped the missing/expiry pass");
+  }
+
+  for (const [reason, count] of Object.entries(reviewReasons)) {
     console.log(`  review    ${count} × ${reason}`);
   }
-  for (const [reason, count] of Object.entries(report.flagReasons)) {
+  for (const [reason, count] of Object.entries(flagReasons)) {
     console.log(`  flag      ${count} × ${reason}`);
   }
-  for (const skipped of report.skippedRows.slice(0, 5)) {
+  for (const skipped of extraction.skipped.slice(0, 5)) {
     console.log(`  skipped   ${skipped.reason}: ${skipped.detail}`);
   }
-  console.log(`written     ${listingsFile}`);
+  console.log(`report      ${reportFile}`);
 }
 
 main().catch((error: unknown) => {

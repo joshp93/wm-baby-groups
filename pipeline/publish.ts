@@ -1,90 +1,97 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { ListingSchema, type Listing } from "../lib/schema";
+import { createStore, resolveStoreConfig } from "./store";
 
-const GENERATED_DIR = "data/generated";
 const DEFAULT_OUTPUT = "data/listings.json";
 
 /**
- * Reads every generated source snapshot and validates it.
+ * Reads `--key=value` arguments.
  *
- * @param directory Directory holding `<sourceId>.json` files.
- * @returns Validated listings, deduplicated by id.
+ * @param argv Arguments after the script name.
+ * @returns Parsed flags.
  */
-export function loadGeneratedListings(
-  directory: string = GENERATED_DIR,
-): Listing[] {
-  if (!existsSync(directory)) return [];
+function parseArgs(argv: string[]): {
+  out?: string;
+  store?: string;
+  storeFile?: string;
+  project?: string;
+} {
+  const flags: Record<string, string> = {};
 
-  const files = readdirSync(directory)
-    .filter((file) => file.endsWith(".json") && !file.endsWith(".report.json"))
-    .sort();
-
-  const byId = new Map<string, Listing>();
-
-  for (const file of files) {
-    const payload = JSON.parse(readFileSync(join(directory, file), "utf8")) as {
-      listings?: unknown;
-    };
-
-    const listings = ListingSchema.array().parse(payload.listings ?? []);
-    for (const listing of listings) byId.set(listing.id, listing);
+  for (const argument of argv) {
+    if (!argument.startsWith("--")) continue;
+    const [key, ...rest] = argument.slice(2).split("=");
+    flags[key] = rest.join("=");
   }
 
-  return [...byId.values()].sort(
-    (a, b) =>
-      a.venue.borough.localeCompare(b.venue.borough) ||
-      a.title.localeCompare(b.title) ||
-      (a.schedule?.dtstart ?? "").localeCompare(b.schedule?.dtstart ?? ""),
-  );
+  return {
+    out: flags.out,
+    store: flags.store,
+    storeFile: flags.storeFile,
+    project: flags.project,
+  };
 }
 
 /**
  * Writes the snapshot the website reads.
  *
- * This replaces `data/listings.json` wholesale rather than merging with the
- * demo records: a site showing fictional venues next to real ones would be
- * worse than either alone. `git checkout -- data/listings.json` restores the
- * demo fixture.
+ * Rejected records are retained in the store for audit but never published.
+ * The snapshot includes needs-review records because the site counts them
+ * without showing them.
  *
- * @param listings Listings to write.
+ * @param listings Records to write.
  * @param output Path to write.
  */
-export function writeAppSnapshot(
-  listings: Listing[],
-  output: string = DEFAULT_OUTPUT,
-): void {
+function writeAppSnapshot(listings: Listing[], output: string): void {
+  mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(listings, null, 2) + "\n");
 }
 
 /**
- * CLI: build the website snapshot from generated sources.
+ * CLI: build the website snapshot from the store.
  */
-function main(): void {
-  const output = process.argv
-    .find((argument) => argument.startsWith("--out="))
-    ?.slice("--out=".length);
+async function main(): Promise<void> {
+  const flags = parseArgs(process.argv.slice(2));
+  const config = resolveStoreConfig(flags);
+  const store = createStore(config);
 
-  const listings = loadGeneratedListings();
+  const records = await store.listAll();
+  const listings = records
+    .map((record) => record.listing)
+    .filter(
+      (listing) =>
+        listing.status === "published" || listing.status === "needs_review",
+    )
+    .sort(
+      (a, b) =>
+        a.venue.borough.localeCompare(b.venue.borough) ||
+        a.title.localeCompare(b.title) ||
+        (a.schedule?.dtstart ?? "").localeCompare(b.schedule?.dtstart ?? ""),
+    );
 
   if (listings.length === 0) {
     console.error(
-      "no generated listings: run `npx tsx pipeline/run.ts --source=...` first",
+      "no listings in the store: run `npx tsx pipeline/run.ts --source=...` first",
     );
     process.exit(1);
   }
 
-  writeAppSnapshot(listings, output);
+  const output = flags.out ?? DEFAULT_OUTPUT;
+  writeAppSnapshot(ListingSchema.array().parse(listings), output);
 
   const published = listings.filter((listing) => listing.status === "published");
+  const withheld = listings.length - published.length;
   const boroughs = new Set(published.map((listing) => listing.venue.borough));
-  const sources = new Set(listings.map((listing) => listing.sourceName));
 
   console.log(
-    `${published.length} published of ${listings.length} records ` +
-      `across ${boroughs.size} boroughs from ${sources.size} sources`,
+    `${published.length} published, ${withheld} withheld, ` +
+      `${boroughs.size} borough(s), store ${config.kind}`,
   );
-  console.log(`written ${output ?? DEFAULT_OUTPUT}`);
+  console.log(`written ${output}`);
 }
 
-main();
+main().catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+});

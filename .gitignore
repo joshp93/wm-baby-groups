@@ -52,3 +52,9 @@ next-env.d.ts
 # published snapshot (may contain organiser contact details)
 /data/listings.json
 
+
+# firebase emulator
+/firebase-debug.log
+/firestore-debug.log
+/.firebase/
+

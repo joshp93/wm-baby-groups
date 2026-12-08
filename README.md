@@ -50,10 +50,10 @@ Useful scripts:
 `predev` and `prebuild` copy two MapLibre worker files into `public/vendor/`.
 That is not optional — see "MapLibre worker" below.
 
-## Pipeline (M1)
+## Pipeline
 
 The ingest pipeline is real code now, not a plan. It runs one source through
-fetch → extract → geocode → publication gate and writes a validated snapshot.
+fetch → extract → geocode → publication gate → store, and reports what changed.
 
 ```bash
 npx tsx pipeline/run.ts --source=birmingham-forward-steps
@@ -71,6 +71,42 @@ you are running `npm run dev`.
 Records are tagged during ingest, from the approved vocabulary in `lib/tags.ts`
 plus the source's own category label. The list shows one row per listing with
 its schedule; sessions are expanded only in the detail card and the map.
+
+### Store and diffing
+
+Runs are incremental. Each one reads the store first, then:
+
+- **adds** records it has not seen,
+- **updates** existing ones and reports which fields changed,
+- **preserves human edits** (`overrides`) and review decisions (`approved` /
+  `rejected`) — an extractor cannot overwrite them,
+- marks a record **expired** only after two consecutive runs miss it, and
+  restores it if it reappears.
+
+Two backends behind one interface:
+
+| `--store=` | Where | Use |
+| --- | --- | --- |
+| `file` (default) | `.cache/store.json` | local runs and tests, no dependencies |
+| `firestore` | Firestore | the emulator, or a real project |
+
+```bash
+# local, nothing to install
+npx tsx pipeline/run.ts --source=birmingham-forward-steps
+
+# against the Firestore emulator
+npm run emulators
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npx tsx pipeline/run.ts \
+  --source=birmingham-forward-steps --store=firestore
+
+npm run snapshot        # publish from whichever store
+```
+
+A second run over unchanged data reports `+0 ~0 -0 135 unchanged`. That is the
+property that makes scheduled runs safe.
+
+`firebase-tools` is pinned to 13.x because 15 requires JDK 21; bump it once the
+local JDK is upgraded.
 
 Current state against the Birmingham source:
 
