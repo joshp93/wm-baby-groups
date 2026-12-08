@@ -29,6 +29,10 @@ It is at **spike stage**: the UI is built and driven by a hardcoded snapshot in
 portal and no authentication yet. Those are the next phases; do not assume they
 exist.
 
+Read `docs/PLAN.md` before changing pipeline behaviour — it defines the split
+between deterministic code and agent judgement, which is deliberate. The source
+research behind it is in `docs/RECON.md`.
+
 The demo listings are **fictional**. Venues are real places with approximate
 coordinates; sessions, prices and phone numbers are invented, and booking links
 point at `example.org`. Never treat them as real data, and never add real

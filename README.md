@@ -14,6 +14,9 @@ booking link points at `example.org`.
 If you are a coding agent, read `AGENTS.md` instead — it covers conventions and
 the traps in this codebase.
 
+The build plan for everything after this spike is in `docs/PLAN.md`, and the
+source research behind it is in `docs/RECON.md`.
+
 ## Run it
 
 ```bash
@@ -145,5 +148,6 @@ the centre when the sheet opened. The resize observer restores the previous cent
 
 ## Next step
 
-Birmingham Family Information Service end to end: fetch, extract, geocode to the
-`venue` shape above, write a snapshot, and diff the result against this demo data.
+Milestone M1 in `docs/PLAN.md`: the tool layer, the shared schema and one
+extraction brief, proven against **both** Birmingham (HTML tables) and Sandwell
+(JPEG timetables) so the two extremes are covered in one pass.
