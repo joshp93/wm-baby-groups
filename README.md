@@ -34,10 +34,47 @@ Useful scripts:
 | --- | --- |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
+| `npm test` | Pipeline unit tests (node:test via tsx) |
+| `npm run ingest` | Runs a source through the pipeline (see below) |
 | `npm run visual` | Playwright screenshots of desktop/mobile into `TEMP/opencode/wm-shots` |
 
 `predev` and `prebuild` copy two MapLibre worker files into `public/vendor/`.
 That is not optional — see "MapLibre worker" below.
+
+## Pipeline (M1)
+
+The ingest pipeline is real code now, not a plan. It runs one source through
+fetch → extract → geocode → publication gate and writes a validated snapshot.
+
+```bash
+npx tsx pipeline/run.ts --source=birmingham-forward-steps
+npx tsx pipeline/run.ts --source=birmingham-forward-steps --fresh   # ignore cache
+npx tsx pipeline/run.ts --list                                      # registered sources
+```
+
+Output lands in `data/generated/<sourceId>.json` (gitignored) plus a
+`.report.json` with counts and per-reason tallies.
+
+Current state against the Birmingham source:
+
+| | |
+| --- | --- |
+| Extracted | 139 rows |
+| Published automatically | 114 (3 flagged: postcode only, no age range) |
+| Needs review | 21 (mostly rows listing several time ranges) |
+| Skipped | 1 (postcode `B32 2EJ` does not exist any more) |
+
+`docs/PLAN.md` explains the split: code owns fetching, identity, geocoding and
+publication; the agent owns interpreting a cell or a flyer. Birmingham runs on
+the deterministic reference extractor, which doubles as the agent's baseline.
+Sandwell needs a vision model, so its brief exists but its extractor does not.
+
+Agent extraction is wired but unconfigured:
+
+```bash
+WM_AGENT_API_KEY=... WM_AGENT_MODEL=... npx tsx pipeline/run.ts \
+  --source=birmingham-forward-steps --extractor=agent
+```
 
 ## Stack and why
 
@@ -117,8 +154,11 @@ Two details worth keeping:
 
 Deliberately absent, in build order:
 
-1. Firestore, the zod schema and the publish job that writes this snapshot.
-2. The scraping/extraction pipeline and the MCP servers it will use.
+1. Firestore and the publish job that swaps the snapshot the site reads. The
+   schema exists (`lib/schema.ts`) and the pipeline writes a validated file;
+   nothing writes to Firestore yet.
+2. Sandwell's extractor. The brief is written, the image flyers need a vision
+   model, and there is no API key configured.
 3. Admin portal, review queue, GDPR delete/export, audit log.
 4. Organiser submissions and the "claim this listing" flow.
 5. Per-listing pages (`/listing/[id]`) and ICS calendar export.
@@ -148,6 +188,6 @@ the centre when the sheet opened. The resize observer restores the previous cent
 
 ## Next step
 
-Milestone M1 in `docs/PLAN.md`: the tool layer, the shared schema and one
-extraction brief, proven against **both** Birmingham (HTML tables) and Sandwell
-(JPEG timetables) so the two extremes are covered in one pass.
+Milestone M2 in `docs/PLAN.md`: put the generated records behind Firestore,
+diff each run against the last, and publish the snapshot the site reads. The
+Sandwell vision extractor and the MCP tool surface follow.

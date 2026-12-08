@@ -136,6 +136,7 @@ export function buildOccurrences(
   const occurrences: Occurrence[] = [];
 
   for (const listing of listings) {
+    if (!listing.schedule) continue;
     for (const start of expandSchedule(listing.schedule, windowStart, windowEnd)) {
       occurrences.push({
         listing,

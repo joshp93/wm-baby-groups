@@ -565,6 +565,21 @@ Cross-borough sources, not tied to a single council:
 
 M1 and M2 together are the critical path; everything after is additive.
 
+### Progress
+
+- **M0 complete.**
+- **M1 in progress, Birmingham end to end.** Done: `lib/schema.ts` as the single
+  contract, the deterministic tool layer (robots parsing, cached fetch with
+  content hashes, table extraction, schedule parsing, postcode repair,
+  postcodes.io with a disk cache, stable ids, the publication gate), the agent
+  adapter, both briefs, and the deterministic Birmingham extractor. A full run
+  yields 139 rows: 114 published with no human involvement, 21 held for review
+  (20 of them because a row lists several time ranges), 1 skipped for a
+  postcode that no longer exists.
+- **Outstanding for M1:** the Sandwell vision extractor (needs a model key), an
+  MCP transport (the tools are plain modules today), and the golden-set eval
+  harness.
+
 ## 18. Cost
 
 | Item | Monthly |
@@ -592,6 +607,7 @@ keep the review queue small and high-signal.
 | Terms of service change | Source registry records licence and review date; fetch tool refuses unregistered hosts |
 | Caching Google Places content | Store `place_id` and our own decision only, refresh monthly, never persist summaries or reviews |
 | A place is wrongly qualified as baby-friendly | Two independent signals, explicit negatives exclude, reviewer can unflag |
+| Source postcodes are mistyped or stale | Positional repair for lookalikes, postcodes.io validation, unresolved postcodes reported rather than guessed |
 | Copyright complaint | Verbatim excerpts only, attribution, 48h takedown path |
 
 ## 20. Open questions

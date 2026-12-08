@@ -43,7 +43,9 @@ function renderPlacemark(listing: Listing): string {
 
   const details = [
     `<b>${escapeXml(venue.name)}</b><br/>${escapeXml(address)}`,
-    `<br/>${escapeXml(describeSchedule(listing.schedule))}`,
+    listing.schedule
+      ? `<br/>${escapeXml(describeSchedule(listing.schedule))}`
+      : "",
     `<br/>${escapeXml(listing.price.label)} · ${escapeXml(listing.tags.join(", "))}`,
     listing.bookingUrl
       ? `<br/><a href="${escapeXml(listing.bookingUrl)}">Book</a>`
@@ -62,7 +64,9 @@ function renderPlacemark(listing: Listing): string {
       <ExtendedData>
         <Data name="id"><value>${escapeXml(listing.id)}</value></Data>
         <Data name="borough"><value>${escapeXml(venue.borough)}</value></Data>
-        <Data name="schedule"><value>${escapeXml(describeSchedule(listing.schedule))}</value></Data>
+        <Data name="schedule"><value>${escapeXml(
+          listing.schedule ? describeSchedule(listing.schedule) : "",
+        )}</value></Data>
         <Data name="price"><value>${escapeXml(listing.price.label)}</value></Data>
         <Data name="tags"><value>${escapeXml(listing.tags.join(", "))}</value></Data>
         <Data name="source"><value>${escapeXml(listing.sourceUrl)}</value></Data>

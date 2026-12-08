@@ -1,10 +1,11 @@
 import rawListings from "@/data/listings.json";
+import { ListingSchema } from "./schema";
 import type { AgeRange, Filters, Listing, Occurrence } from "./types";
 
 /** Days of sessions shown on the map at once. */
 export const WINDOW_DAYS = 14;
 
-const listings = rawListings as Listing[];
+const listings: Listing[] = ListingSchema.array().parse(rawListings);
 
 const timeFormatter = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
@@ -161,6 +162,7 @@ export function filterOccurrences(
     if (filters.freeOnly && !listing.price.isFree) return false;
 
     if (band) {
+      if (!listing.ages) return false;
       const overlaps =
         listing.ages.minMonths < band.range.maxMonths &&
         listing.ages.maxMonths > band.range.minMonths;

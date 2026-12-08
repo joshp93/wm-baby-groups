@@ -46,7 +46,9 @@ npm run build      # prebuild copies MapLibre worker assets
 npm start
 npm run lint
 npm run typecheck
+npm test           # pipeline unit tests
 npm run visual     # Playwright screenshots; needs the app on :3000 and Chrome
+npx tsx pipeline/run.ts --source=birmingham-forward-steps
 ```
 
 `npm run visual` writes PNGs to `%TEMP%/opencode/wm-shots` and prints session
@@ -71,6 +73,11 @@ counts plus KML assertions. It is the fastest way to check a layout change.
 | `lib/kml.ts` | KML document builder |
 | `lib/tags.ts` | Controlled tag vocabulary and pin colours |
 | `lib/use-mounted.ts` | Keeps date-dependent UI out of prerendered HTML |
+| `lib/schema.ts` | **The published record contract** (zod). Types derive from it |
+| `pipeline/` | Ingest: fetch, extract, geocode, gate, report |
+| `pipeline/run.ts` | CLI that runs one source end to end |
+| `pipeline/extract/` | Per-source extractors (`birmingham.ts` is the reference) |
+| `briefs/` | Agent briefs, one per source |
 | `scripts/copy-maplibre-worker.mjs` | Required build step (see gotchas) |
 
 ## Rules that matter
@@ -84,6 +91,15 @@ converting to a real zone; the ICS export is where the zone gets applied.
 map, out of the KML and out of the result count. It should still appear in the
 withheld count in the sidebar footer. If you add a new surface, apply the same
 rule.
+
+**Publication is derived, never asserted.** `pipeline/publication.ts` is the only
+place that decides a status. The policy is publish by default and block only
+what would mislead: unplaceable, unschedulable, or not certainly public.
+Incomplete records publish and are flagged instead.
+
+**Generated output is not source.** `data/generated/` and `.cache/` are pipeline
+outputs and are gitignored. Never hand-edit them; change the extractor or the
+brief.
 
 **Tags come from `lib/tags.ts`.** Do not invent tag strings in data or
 components; add them to the vocabulary so the tagger and the UI stay in step.

@@ -74,6 +74,11 @@ ban cost nothing.
   Dots instead of colons, no leading zeros, and two time formats in one cell.
 - Age range sometimes blank; contact sometimes phone + email in one cell, often
   blank.
+- **Postcodes are mistyped in the source**: Cyrillic lookalikes pasted from a
+  document (`B18 4АН`), the letter `O` where a zero belongs (`B44 OEW`), and at
+  least one postcode that postcodes.io no longer recognises (`B32 2EJ`, a
+  terminated code). Positional repair plus postcodes.io validation is what makes
+  these visible instead of silent.
 - **No stated licence.** Facts + attribution + link, as planned.
 
 ## Sandwell

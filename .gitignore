@@ -43,3 +43,8 @@ next-env.d.ts
 # generated MapLibre worker assets (copied by scripts/copy-maplibre-worker.mjs)
 /public/vendor/maplibre-gl/
 
+
+# pipeline output
+/.cache/
+/data/generated/
+

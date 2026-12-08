@@ -1,0 +1,41 @@
+export interface ExtractedSchedule {
+  days: string[];
+  /** `HH:MM`, 24-hour. */
+  start: string;
+  end: string;
+}
+
+/**
+ * One record as an extractor sees it, before geocoding and publication.
+ *
+ * Everything here comes from the source document. Nothing is inferred.
+ */
+export interface ExtractedRecord {
+  /** Ties the record to the row, card or image region it came from. */
+  sourceRef: string;
+  title: string;
+  description: string;
+  venueName: string;
+  addressLines: string[];
+  postcode: string | null;
+  schedule: ExtractedSchedule | null;
+  termTimeOnly: boolean;
+  ages: { minMonths: number; maxMonths: number } | null;
+  contact?: { phone?: string; email?: string };
+  confidence: number;
+  needsReview: boolean;
+  reviewReasons: string[];
+  /** Field name to the exact source text it was read from. */
+  evidence: Record<string, string>;
+}
+
+export interface SkippedRow {
+  sourceRef: string;
+  reason: string;
+  detail: string;
+}
+
+export interface ExtractionResult {
+  records: ExtractedRecord[];
+  skipped: SkippedRow[];
+}
