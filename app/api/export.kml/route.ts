@@ -1,6 +1,6 @@
 import { connection } from "next/server";
-import { getAllListings } from "@/lib/listings";
 import { buildKml } from "@/lib/kml";
+import { loadListings } from "@/lib/snapshot";
 
 /**
  * Serves the published listings as a KML document for import into Google
@@ -10,7 +10,7 @@ import { buildKml } from "@/lib/kml";
  */
 export async function GET(): Promise<Response> {
   await connection();
-  const kml = buildKml(getAllListings());
+  const kml = buildKml(loadListings());
 
   return new Response(kml, {
     headers: {
@@ -21,3 +21,4 @@ export async function GET(): Promise<Response> {
     },
   });
 }
+

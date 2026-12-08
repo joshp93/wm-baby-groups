@@ -69,7 +69,8 @@ export function extractBirminghamForwardSteps(html: string): ExtractionResult {
       for (const slot of slots) {
         records.push({
           sourceRef: slots.length > 1 ? `${sourceRef}:${slot?.start}` : sourceRef,
-          title: "Stay and Play",
+          title: venue.groupName ?? "Stay and Play",
+          category: "Stay and Play",
           description: "",
           venueName: venue.name,
           addressLines: venue.addressLines,

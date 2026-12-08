@@ -14,6 +14,8 @@ export interface ExtractedRecord {
   /** Ties the record to the row, card or image region it came from. */
   sourceRef: string;
   title: string;
+  /** The source's own name for the activity, e.g. the table it came from. */
+  category: string | null;
   description: string;
   venueName: string;
   addressLines: string[];

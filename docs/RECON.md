@@ -67,8 +67,10 @@ ban cost nothing.
 
 ### Data quality issues
 
-- **Name and address share a cell**, no delimiter:
-  `Little Dwellings Four Dwellings Primary Academy, Quinton Road West, Quinton, B32 1PJ`
+- **Name and address share a cell**, but the split is in the markup: each
+  `Centre` cell is two `<p>` elements — the group name, then the venue and
+  address. Flattening the cell to a single line loses that split, which is why
+  `toText()` now preserves block boundaries as newlines.
 - **`Days and times` is free text and inconsistent**: `Wednesday 2.00 to 3.15`,
   `Friday 10.00 to 11.30`, `Tuesday, Thursday 10.00 to 11.30, 1.00 to 2:30`.
   Dots instead of colons, no leading zeros, and two time formats in one cell.

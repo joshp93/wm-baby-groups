@@ -74,6 +74,9 @@ counts plus KML assertions. It is the fastest way to check a layout change.
 | `lib/tags.ts` | Controlled tag vocabulary and pin colours |
 | `lib/use-mounted.ts` | Keeps date-dependent UI out of prerendered HTML |
 | `lib/schema.ts` | **The published record contract** (zod). Types derive from it |
+| `lib/snapshot.ts` | Loads the snapshot at build, falling back to the fixture |
+| `data/demo-listings.json` | Committed fixture: 36 fictional records |
+| `data/listings.json` | Published snapshot. Gitignored — may hold contact details |
 | `pipeline/` | Ingest: fetch, extract, geocode, gate, report |
 | `pipeline/run.ts` | CLI that runs one source end to end |
 | `pipeline/extract/` | Per-source extractors (`birmingham.ts` is the reference) |
@@ -97,9 +100,10 @@ place that decides a status. The policy is publish by default and block only
 what would mislead: unplaceable, unschedulable, or not certainly public.
 Incomplete records publish and are flagged instead.
 
-**Generated output is not source.** `data/generated/` and `.cache/` are pipeline
-outputs and are gitignored. Never hand-edit them; change the extractor or the
-brief.
+**Generated output is not source.** `data/generated/`, `data/listings.json` and
+`.cache/` are pipeline outputs and are gitignored. Never hand-edit them; change
+the extractor or the brief. The snapshot is gitignored because it can contain
+organiser phone numbers and email addresses — do not "fix" that by committing it.
 
 **Tags come from `lib/tags.ts`.** Do not invent tag strings in data or
 components; add them to the vocabulary so the tagger and the UI stay in step.

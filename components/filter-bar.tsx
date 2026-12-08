@@ -148,7 +148,7 @@ export function FilterBar({
 
       <p className="text-xs text-stone-500">
         <span className="font-semibold text-stone-800">{resultCount}</span>{" "}
-        {resultCount === 1 ? "session" : "sessions"} in the next two weeks
+        {resultCount === 1 ? "listing" : "listings"} in the next two weeks
       </p>
     </div>
   );

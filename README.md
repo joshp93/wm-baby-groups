@@ -3,13 +3,21 @@
 A map of baby and toddler sessions across the seven West Midlands boroughs.
 
 **This is a spike, not the finished product.** It proves the map, the layout, the
-filtering and the export formats against a hardcoded dataset that already has the
-shape the scraping pipeline will publish. There is no Firestore, no admin portal
-and no scraping here — see "Not in this spike" below.
+filtering and the export formats against real listings from one Birmingham
+source. There is no Firestore and no admin portal yet — see "Not in this spike".
 
-The 33 published listings are **fictional**. Venues are real places with
-approximate coordinates; the sessions, prices and phone numbers are made up. Every
-booking link points at `example.org`.
+Two datasets, deliberately separate:
+
+- **`data/listings.json`** — the published snapshot, written by `npm run
+  snapshot`. Gitignored, because it can contain organiser phone numbers and
+  email addresses.
+- **`data/demo-listings.json`** — a committed fixture of 36 fictional records,
+  used when no snapshot exists. Venues are real places with approximate
+  coordinates; sessions, prices and phone numbers are invented, and every
+  booking link points at `example.org`.
+
+The site renders the snapshot when present, otherwise the fixture, so a fresh
+clone builds without running the pipeline.
 
 If you are a coding agent, read `AGENTS.md` instead — it covers conventions and
 the traps in this codebase.
@@ -36,6 +44,7 @@ Useful scripts:
 | `npm run lint` | ESLint |
 | `npm test` | Pipeline unit tests (node:test via tsx) |
 | `npm run ingest` | Runs a source through the pipeline (see below) |
+| `npm run snapshot` | Writes the site's snapshot from generated sources |
 | `npm run visual` | Playwright screenshots of desktop/mobile into `TEMP/opencode/wm-shots` |
 
 `predev` and `prebuild` copy two MapLibre worker files into `public/vendor/`.
@@ -50,10 +59,18 @@ fetch → extract → geocode → publication gate and writes a validated snapsh
 npx tsx pipeline/run.ts --source=birmingham-forward-steps
 npx tsx pipeline/run.ts --source=birmingham-forward-steps --fresh   # ignore cache
 npx tsx pipeline/run.ts --list                                      # registered sources
+npm run snapshot                                                    # publish to the site
 ```
 
 Output lands in `data/generated/<sourceId>.json` (gitignored) plus a
-`.report.json` with counts and per-reason tallies.
+`.report.json` with counts and per-reason tallies. `npm run snapshot` merges
+every generated source, dedupes by id and writes `data/listings.json`, which the
+site reads **at build time** — so a rebuild is needed after publishing, unless
+you are running `npm run dev`.
+
+Records are tagged during ingest, from the approved vocabulary in `lib/tags.ts`
+plus the source's own category label. The list shows one row per listing with
+its schedule; sessions are expanded only in the detail card and the map.
 
 Current state against the Birmingham source:
 

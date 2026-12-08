@@ -48,3 +48,7 @@ next-env.d.ts
 /.cache/
 /data/generated/
 
+
+# published snapshot (may contain organiser contact details)
+/data/listings.json
+

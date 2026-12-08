@@ -1,12 +1,11 @@
 "use client";
 
 import { useMemo } from "react";
-import { formatDayHeading } from "@/lib/listings";
-import type { Occurrence } from "@/lib/types";
+import { formatDayHeading, type ListingSummary } from "@/lib/listings";
 import { ListingCard } from "./listing-card";
 
-interface OccurrenceListProps {
-  occurrences: Occurrence[];
+interface ListingListProps {
+  summaries: ListingSummary[];
   today: Date | null;
   selectedId: string | null;
   onSelect: (id: string) => void;
@@ -15,47 +14,47 @@ interface OccurrenceListProps {
 interface DayGroup {
   key: string;
   heading: string;
-  items: Occurrence[];
+  items: ListingSummary[];
 }
 
 /**
- * Renders sessions grouped under day headings.
+ * Renders one row per listing, grouped under the day of its next session.
  *
- * @param props Sessions, the reference date, selection state and the handler.
- * @returns The grouped results list.
+ * @param props Listing summaries, the reference date, selection and handler.
+ * @returns The grouped list.
  */
-export function OccurrenceList({
-  occurrences,
+export function ListingList({
+  summaries,
   today,
   selectedId,
   onSelect,
-}: OccurrenceListProps) {
+}: ListingListProps) {
   const groups = useMemo<DayGroup[]>(() => {
     const result: DayGroup[] = [];
 
-    for (const occurrence of occurrences) {
-      const key = occurrence.start.toISOString().slice(0, 10);
+    for (const summary of summaries) {
+      const key = summary.next.start.toISOString().slice(0, 10);
       const current = result.at(-1);
 
       if (current?.key === key) {
-        current.items.push(occurrence);
+        current.items.push(summary);
         continue;
       }
 
       result.push({
         key,
-        heading: today ? formatDayHeading(occurrence.start, today) : key,
-        items: [occurrence],
+        heading: today ? formatDayHeading(summary.next.start, today) : key,
+        items: [summary],
       });
     }
 
     return result;
-  }, [occurrences, today]);
+  }, [summaries, today]);
 
-  if (occurrences.length === 0) {
+  if (summaries.length === 0) {
     return (
       <div className="px-6 py-12 text-center">
-        <p className="text-sm font-medium text-stone-700">No sessions match</p>
+        <p className="text-sm font-medium text-stone-700">Nothing matches</p>
         <p className="mt-1 text-xs text-stone-500">
           Try clearing a filter or searching for a different area.
         </p>
@@ -71,11 +70,11 @@ export function OccurrenceList({
             {group.heading}
           </h2>
           <ul>
-            {group.items.map((occurrence) => (
+            {group.items.map((summary) => (
               <ListingCard
-                key={`${occurrence.listing.id}-${occurrence.start.toISOString()}`}
-                occurrence={occurrence}
-                selected={selectedId === occurrence.listing.id}
+                key={summary.listing.id}
+                summary={summary}
+                selected={selectedId === summary.listing.id}
                 onSelect={onSelect}
               />
             ))}

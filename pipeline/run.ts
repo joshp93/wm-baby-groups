@@ -10,6 +10,7 @@ import { idFromSourceRef, listingIdFor } from "./identity";
 import { boroughFromDistrict, decidePublication } from "./publication";
 import { buildSchedule } from "./schedule-build";
 import { getSource, SOURCES, type SourceConfig } from "./sources";
+import { tagListing } from "./tagging";
 
 interface CliOptions {
   source: string;
@@ -192,7 +193,12 @@ function buildListing(
     sourceUrl: source.url,
     sourceName: source.name,
     ...(record.contact ? { contact: record.contact } : {}),
-    tags: [],
+    tags: tagListing({
+      title: record.title,
+      description: record.description,
+      category: record.category,
+      termTimeOnly: record.termTimeOnly,
+    }),
     ages: record.ages,
     status: "needs_review",
     locationPrecision: record.addressLines.length > 0 ? "address" : "postcode",

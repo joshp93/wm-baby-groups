@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "visual": "node scripts/visual-check.mjs",
     "ingest": "tsx pipeline/run.ts",
-    "test": "tsx --test pipeline/pipeline.test.ts pipeline/schedule-text.test.ts pipeline/normalise.test.ts pipeline/robots.test.ts"
+    "test": "tsx --test pipeline/pipeline.test.ts pipeline/schedule-text.test.ts pipeline/normalise.test.ts pipeline/robots.test.ts pipeline/tagging.test.ts",
+    "snapshot": "tsx pipeline/publish.ts"
   },
   "dependencies": {
     "maplibre-gl": "^6.21.0",

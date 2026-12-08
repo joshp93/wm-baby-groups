@@ -96,72 +96,92 @@ export function findPostcode(text: string): string | null {
 }
 
 export interface VenueCell {
+  /** The group or session name printed above the venue, when the source has one. */
+  groupName: string | null;
   name: string;
   addressLines: string[];
   postcode: string;
 }
 
+const STREET_PREFIX = /^(corner of|junction|opposite|rear of|behind|c\/o|at the)\b/i;
+const STREET_TOKEN =
+  /\b(road|street|lane|drive|avenue|way|close|grove|place|parade|broadway|crescent|terrace|walk|square|gardens?)\b/i;
+
 /**
- * Splits a source cell that jams a venue name, street and postcode together.
+ * Decides whether a comma-separated segment reads as an address rather than a
+ * venue name.
  *
- * Prefers a known venue name as the split point, then falls back to the first
- * comma. The address is best-effort; the postcode is what the map depends on.
- *
- * @param cell Raw cell text.
- * @param knownVenues Canonical venue names to prefer as the split point.
- * @returns The split venue, or null when no postcode is present.
+ * @param part One segment of a venue cell.
+ * @returns True when the segment looks like a street.
  */
-export function splitVenueCell(
-  cell: string,
-  knownVenues: string[] = [],
-): VenueCell | null {
-  const mapped = mapHomoglyphs(cell);
-  const matches = [...mapped.matchAll(POSTCODE_IN_TEXT)];
+function looksLikeStreet(part: string): boolean {
+  return /^\d/.test(part) || STREET_PREFIX.test(part) || STREET_TOKEN.test(part);
+}
+
+/**
+ * Removes the postcode from a line, tolerating lookalike characters.
+ *
+ * @param line One line of a venue cell.
+ * @returns The line without its postcode.
+ */
+function stripPostcode(line: string): string {
+  const matches = [...mapHomoglyphs(line).matchAll(POSTCODE_IN_TEXT)];
   const last = matches.at(-1);
 
-  if (!last || last.index === undefined) return null;
+  if (!last || last.index === undefined) return line;
 
-  const postcode = normalisePostcode(last[0]);
-  if (!postcode) return null;
-
-  const remainder = (
-    cell.slice(0, last.index) +
+  return (
+    line.slice(0, last.index) +
     " " +
-    cell.slice(last.index + last[0].length)
+    line.slice(last.index + last[0].length)
   )
     .replace(/\s+/g, " ")
     .replace(/[\s,]+$/, "")
     .replace(/^[\s,]+/, "")
     .trim();
+}
 
-  const lower = remainder.toLowerCase();
-  const known = [...knownVenues]
-    .sort((a, b) => b.length - a.length)
-    .find((venue) => lower.startsWith(venue.toLowerCase()));
+/**
+ * Splits a source cell into a group name, a venue and an address.
+ *
+ * The Forward Steps tables put the group name on its own line and the venue
+ * with its address below it, so the line break is the strongest signal
+ * available. Where a cell is a single line the split falls back to commas.
+ *
+ * @param cell Raw cell text, possibly containing newlines.
+ * @returns The split venue, or null when no postcode is present.
+ */
+export function splitVenueCell(cell: string): VenueCell | null {
+  const postcode = findPostcode(cell);
+  if (!postcode) return null;
 
-  let name: string;
-  let address: string;
-
-  if (known) {
-    name = remainder.slice(0, known.length).trim();
-    address = remainder.slice(known.length).trim();
-  } else {
-    const comma = remainder.indexOf(",");
-    if (comma === -1) {
-      name = remainder;
-      address = "";
-    } else {
-      name = remainder.slice(0, comma).trim();
-      address = remainder.slice(comma + 1).trim();
-    }
-  }
-
-  const addressLines = address
-    .split(",")
-    .map((line) => line.trim())
+  const lines = cell
+    .split("\n")
+    .map((line) => stripPostcode(line))
     .filter(Boolean);
 
-  return { name: name || remainder, addressLines, postcode };
+  if (lines.length === 0) return null;
+
+  const [first, ...rest] = lines;
+  const groupName = rest.length > 0 ? first : null;
+  const locationText = (rest.length > 0 ? rest : [first]).join(", ");
+  const parts = locationText
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  let name: string;
+  const addressLines: string[] = [];
+
+  if (parts.length > 1 && !looksLikeStreet(parts[0])) {
+    name = parts[0];
+    addressLines.push(...parts.slice(1));
+  } else {
+    name = groupName ?? parts[0] ?? first;
+    addressLines.push(...parts);
+  }
+
+  return { groupName, name, addressLines, postcode };
 }
 
 /**

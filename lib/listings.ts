@@ -1,11 +1,7 @@
-import rawListings from "@/data/listings.json";
-import { ListingSchema } from "./schema";
 import type { AgeRange, Filters, Listing, Occurrence } from "./types";
 
 /** Days of sessions shown on the map at once. */
 export const WINDOW_DAYS = 14;
-
-const listings: Listing[] = ListingSchema.array().parse(rawListings);
 
 const timeFormatter = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
@@ -37,16 +33,6 @@ export const AGE_BANDS: Array<{ id: string; label: string; range: AgeRange }> = 
   { id: "1-2y", label: "1–2 yrs", range: { minMonths: 12, maxMonths: 24 } },
   { id: "2-4y", label: "2–4 yrs", range: { minMonths: 24, maxMonths: 48 } },
 ];
-
-/**
- * Returns the seed dataset. In production this is the published snapshot
- * produced by the pipeline, not a bundled JSON file.
- *
- * @returns Every listing, in store order.
- */
-export function getAllListings(): Listing[] {
-  return listings;
-}
 
 /**
  * Counts records by review state so the UI can show what is withheld.
@@ -137,6 +123,47 @@ export function formatVerified(isoDate: string, today: Date): string {
   if (days <= 0) return "Checked today";
   if (days === 1) return "Checked yesterday";
   return `Checked ${days} days ago`;
+}
+
+export interface ListingSummary {
+  listing: Listing;
+  /** The soonest session in the active window. */
+  next: Occurrence;
+  occurrences: Occurrence[];
+}
+
+/**
+ * Collapses sessions into one row per listing.
+ *
+ * A weekly group appears once, with its schedule and the number of sessions in
+ * the window, rather than as fourteen separate rows.
+ *
+ * @param occurrences Sessions inside the active window, sorted by start.
+ * @returns One summary per listing, ordered by next session.
+ */
+export function summariseListings(occurrences: Occurrence[]): ListingSummary[] {
+  const byListing = new Map<string, ListingSummary>();
+
+  for (const occurrence of occurrences) {
+    const existing = byListing.get(occurrence.listing.id);
+
+    if (existing) {
+      existing.occurrences.push(occurrence);
+      continue;
+    }
+
+    byListing.set(occurrence.listing.id, {
+      listing: occurrence.listing,
+      next: occurrence,
+      occurrences: [occurrence],
+    });
+  }
+
+  return [...byListing.values()].sort(
+    (a, b) =>
+      a.next.start.getTime() - b.next.start.getTime() ||
+      a.listing.title.localeCompare(b.listing.title),
+  );
 }
 
 /**

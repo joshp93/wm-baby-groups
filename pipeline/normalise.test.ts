@@ -48,6 +48,27 @@ test("finds the last postcode in a cell", () => {
   assert.equal(findPostcode("no postcode here"), null);
 });
 
+test("splits a two-line cell into group, venue and address", () => {
+  const venue = splitVenueCell(
+    "Little Dwellings\nFour Dwellings Primary Academy, Quinton Road West, Quinton, B32 1PJ",
+  );
+  assert.ok(venue);
+  assert.equal(venue.groupName, "Little Dwellings");
+  assert.equal(venue.name, "Four Dwellings Primary Academy");
+  assert.deepEqual(venue.addressLines, ["Quinton Road West", "Quinton"]);
+  assert.equal(venue.postcode, "B32 1PJ");
+});
+
+test("keeps the group name as the venue when the second line is a street", () => {
+  const venue = splitVenueCell(
+    "Stone House Gang\n90 -92 Burnel Road, Birmingham, B29 5SN",
+  );
+  assert.ok(venue);
+  assert.equal(venue.groupName, "Stone House Gang");
+  assert.equal(venue.name, "Stone House Gang");
+  assert.deepEqual(venue.addressLines, ["90 -92 Burnel Road", "Birmingham"]);
+});
+
 test("splits a venue cell on the first comma", () => {
   const venue = splitVenueCell(
     "Moorpool Toddler Group Moorpool Hall, The Circle, Harborne, B17 9DY",
@@ -58,14 +79,14 @@ test("splits a venue cell on the first comma", () => {
   assert.equal(venue.postcode, "B17 9DY");
 });
 
-test("splits a venue cell on a known venue name", () => {
+test("splits a venue cell whose group name is on its own line", () => {
   const venue = splitVenueCell(
-    "Doddington Family Hub 28 Doddington Grove, Birmingham, B32 4EL",
-    ["Doddington Family Hub"],
+    "Moorpool Toddler Group\nMoorpool Hall, The Circle, Harborne, B17 9DY",
   );
   assert.ok(venue);
-  assert.equal(venue.name, "Doddington Family Hub");
-  assert.deepEqual(venue.addressLines, ["28 Doddington Grove", "Birmingham"]);
+  assert.equal(venue.groupName, "Moorpool Toddler Group");
+  assert.equal(venue.name, "Moorpool Hall");
+  assert.deepEqual(venue.addressLines, ["The Circle", "Harborne"]);
 });
 
 test("returns null when a venue cell has no postcode", () => {

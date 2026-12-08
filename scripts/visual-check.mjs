@@ -49,7 +49,7 @@ await desktop.page.waitForTimeout(3500);
 await desktop.page.screenshot({ path: `${OUT}/01-desktop.png` });
 
 const countLabel = await desktop.page
-  .locator("aside p", { hasText: "sessions in the next two weeks" })
+  .locator("aside p", { hasText: "listings in the next two weeks" })
   .first()
   .innerText();
 console.log("desktop count:", countLabel.replace(/\s+/g, " "));
@@ -61,7 +61,7 @@ await desktop.page.screenshot({ path: `${OUT}/02-desktop-detail.png` });
 await desktop.page.getByRole("button", { name: "Free only" }).click();
 await desktop.page.waitForTimeout(600);
 const freeLabel = await desktop.page
-  .locator("aside p", { hasText: "sessions in the next two weeks" })
+  .locator("aside p", { hasText: "listings in the next two weeks" })
   .first()
   .innerText();
 console.log("free only count:", freeLabel.replace(/\s+/g, " "));

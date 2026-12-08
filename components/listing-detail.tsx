@@ -1,5 +1,6 @@
 "use client";
 
+import { describeSchedule } from "@/lib/schedule";
 import { formatTimeRange, formatVerified } from "@/lib/listings";
 import type { Listing, Occurrence } from "@/lib/types";
 
@@ -32,7 +33,11 @@ export function ListingDetail({
 }: ListingDetailProps) {
   const { venue, contact } = listing;
   const address = [...venue.addressLines, venue.postcode].join(", ");
-  const directionsUrl = `https://www.google.com/maps/dir/?api=1&destination=${venue.lat},${venue.lng}`;
+  const directionsUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+    [venue.name, address].filter(Boolean).join(", "),
+  )}`;
+  // Directions need a street; a postcode centroid lands on a nearby building.
+  const canDirect = venue.addressLines.length > 0;
 
   return (
     <article className="flex max-h-full flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-[0_18px_50px_-12px_rgba(28,25,23,0.35)]">
@@ -42,7 +47,9 @@ export function ListingDetail({
             {listing.title}
           </h2>
           <p className="mt-0.5 text-xs text-stone-500">
-            {venue.name} · {venue.borough}
+            {venue.name === listing.title
+              ? venue.borough
+              : `${venue.name} · ${venue.borough}`}
           </p>
         </div>
         <button
@@ -64,26 +71,41 @@ export function ListingDetail({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-4 text-sm">
-        <p className="text-stone-700">{listing.description}</p>
+        {listing.description ? (
+          <p className="text-stone-700">{listing.description}</p>
+        ) : null}
 
-        <div className="mt-4 flex flex-wrap gap-1.5">
-          {listing.tags.map((tag) => (
-            <span
-              key={tag}
-              className="rounded-md bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-600"
-            >
-              {tag}
-            </span>
-          ))}
-        </div>
+        {listing.tags.length > 0 ? (
+          <div className="mt-4 flex flex-wrap gap-1.5">
+            {listing.tags.map((tag) => (
+              <span
+                key={tag}
+                className="rounded-md bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-600"
+              >
+                {tag}
+              </span>
+            ))}
+          </div>
+        ) : null}
 
         <dl className="mt-4 space-y-3">
+          {listing.schedule ? (
+            <div>
+              <dt className="text-[11px] font-semibold tracking-wide text-stone-400 uppercase">
+                Runs
+              </dt>
+              <dd className="mt-1 text-stone-700">
+                {describeSchedule(listing.schedule)}
+              </dd>
+            </div>
+          ) : null}
+
           <div>
             <dt className="text-[11px] font-semibold tracking-wide text-stone-400 uppercase">
               Next sessions
             </dt>
             <dd className="mt-1 space-y-0.5 text-stone-700">
-              {sessions.slice(0, 4).map((session) => (
+              {sessions.slice(0, 6).map((session) => (
                 <p key={session.start.toISOString()} className="tabular-nums">
                   <span className="font-medium text-stone-900">
                     {SESSION_DATE_FORMAT.format(session.start)}
@@ -91,6 +113,11 @@ export function ListingDetail({
                   {formatTimeRange(session.start, session.end)}
                 </p>
               ))}
+              {sessions.length > 6 ? (
+                <p className="text-xs text-stone-500">
+                  and {sessions.length - 6} more in the next two weeks
+                </p>
+              ) : null}
             </dd>
           </div>
 
@@ -102,14 +129,16 @@ export function ListingDetail({
               {venue.name}
               <br />
               {address}
-              <a
-                href={directionsUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="mt-2 block w-fit text-xs font-semibold text-teal-700 hover:underline"
-              >
-                Directions
-              </a>
+              {canDirect ? (
+                <a
+                  href={directionsUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-2 block w-fit text-xs font-semibold text-teal-700 hover:underline"
+                >
+                  Directions
+                </a>
+              ) : null}
             </dd>
           </div>
 

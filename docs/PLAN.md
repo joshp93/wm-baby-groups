@@ -576,6 +576,8 @@ M1 and M2 together are the critical path; everything after is additive.
   yields 139 rows: 114 published with no human involvement, 21 held for review
   (20 of them because a row lists several time ranges), 1 skipped for a
   postcode that no longer exists.
+- **Also shipped:** vocabulary tagging, one-row-per-listing aggregation in the
+  site, and the snapshot/fixture split so generated data never enters git.
 - **Outstanding for M1:** the Sandwell vision extractor (needs a model key), an
   MCP transport (the tools are plain modules today), and the golden-set eval
   harness.

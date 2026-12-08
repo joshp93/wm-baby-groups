@@ -44,23 +44,27 @@ export function decodeEntities(input: string): string {
 }
 
 /**
- * Flattens markup into readable text.
+ * Flattens markup into readable text, keeping block boundaries as newlines so
+ * callers can still tell a heading line from an address line.
  *
  * @param html Any fragment of HTML.
- * @returns Text with tags removed, entities decoded and whitespace collapsed.
+ * @returns Text with tags removed, entities decoded and one line per block.
  */
 export function toText(html: string): string {
   const withoutScripts = html.replace(
     /<(script|style)[\s\S]*?<\/\1>/gi,
     " ",
   );
-  const spaced = withoutScripts.replace(
-    /<(?:br|\/p|\/div|\/li|\/tr|\/h[1-6])\b[^>]*>/gi,
-    " ",
+  const broken = withoutScripts.replace(
+    /<br\b[^>]*>|<\/(?:p|div|li|tr|h[1-6]|table)\b[^>]*>/gi,
+    "\n",
   );
-  return decodeEntities(spaced.replace(/<[^>]+>/g, " "))
-    .replace(/\s+/g, " ")
-    .trim();
+
+  return decodeEntities(broken.replace(/<[^>]+>/g, " "))
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
 }
 
 /**

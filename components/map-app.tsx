@@ -5,16 +5,16 @@ import { buildFeatures } from "@/lib/geojson";
 import {
   countByStatus,
   filterOccurrences,
-  getAllListings,
+  summariseListings,
   WINDOW_DAYS,
 } from "@/lib/listings";
 import { buildOccurrences } from "@/lib/schedule";
-import type { Filters } from "@/lib/types";
+import type { Filters, Listing } from "@/lib/types";
 import { useMounted } from "@/lib/use-mounted";
 import { FilterBar } from "./filter-bar";
 import { ListingDetail } from "./listing-detail";
 import { MapCanvas } from "./map-canvas";
-import { OccurrenceList } from "./occurrence-list";
+import { ListingList } from "./listing-list";
 
 const EMPTY_FILTERS: Filters = {
   query: "",
@@ -28,16 +28,16 @@ const EMPTY_FILTERS: Filters = {
  * Composes the map, filters, results list and detail card, and owns the
  * selection and filter state shared between them.
  *
+ * @param props The validated listings to render.
  * @returns The interactive map application.
  */
-export function MapApp() {
+export function MapApp({ listings }: { listings: Listing[] }) {
   const mounted = useMounted();
   const today = useMemo(() => (mounted ? new Date() : null), [mounted]);
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
 
-  const listings = useMemo(() => getAllListings(), []);
   const statusCounts = useMemo(() => countByStatus(listings), [listings]);
 
   const published = useMemo(
@@ -55,6 +55,7 @@ export function MapApp() {
     [occurrences, filters],
   );
 
+  const summaries = useMemo(() => summariseListings(visible), [visible]);
   const features = useMemo(() => buildFeatures(visible), [visible]);
 
   const selectedListing = selectedId
@@ -85,8 +86,8 @@ export function MapApp() {
   }, []);
 
   const results = (
-    <OccurrenceList
-      occurrences={visible}
+    <ListingList
+      summaries={summaries}
       today={today}
       selectedId={selectedId}
       onSelect={handleSelect}
@@ -98,7 +99,7 @@ export function MapApp() {
       <aside className="hidden w-[400px] shrink-0 flex-col border-r border-stone-200 bg-white lg:flex xl:w-[440px]">
         <FilterBar
           filters={filters}
-          resultCount={visible.length}
+          resultCount={summaries.length}
           onChange={handleFilterChange}
           onReset={handleReset}
         />
@@ -153,7 +154,7 @@ export function MapApp() {
                 <span className="flex items-center gap-2">
                   <span className="h-1 w-8 rounded-full bg-stone-300" />
                   <span className="text-sm font-semibold text-stone-900">
-                    {visible.length} {visible.length === 1 ? "session" : "sessions"}
+                    {summaries.length} {summaries.length === 1 ? "listing" : "listings"}
                   </span>
                 </span>
                 <span className="text-xs font-medium text-teal-700">
@@ -165,7 +166,7 @@ export function MapApp() {
                 <div className="max-h-[52dvh] overflow-y-auto border-t border-stone-200">
                   <FilterBar
                     filters={filters}
-                    resultCount={visible.length}
+                    resultCount={summaries.length}
                     onChange={handleFilterChange}
                     onReset={handleReset}
                   />
@@ -179,3 +180,4 @@ export function MapApp() {
     </div>
   );
 }
+

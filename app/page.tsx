@@ -1,4 +1,5 @@
 import { MapApp } from "@/components/map-app";
+import { loadListings } from "@/lib/snapshot";
 
 /**
  * Page shell: a fixed header above the full-height map application.
@@ -6,6 +7,8 @@ import { MapApp } from "@/components/map-app";
  * @returns The home page.
  */
 export default function Home() {
+  const listings = loadListings();
+
   return (
     <div className="flex h-dvh flex-col overflow-hidden">
       <header className="z-40 flex items-center gap-3 border-b border-stone-200 bg-white/95 px-3 py-2.5 backdrop-blur sm:px-4">
@@ -39,7 +42,7 @@ export default function Home() {
         </div>
 
         <span className="hidden rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200/70 ring-inset md:inline">
-          Demo data
+          Beta
         </span>
 
         <nav className="ml-auto flex shrink-0 items-center gap-2">
@@ -64,7 +67,7 @@ export default function Home() {
       </header>
 
       <main className="min-h-0 flex-1">
-        <MapApp />
+        <MapApp listings={listings} />
       </main>
     </div>
   );

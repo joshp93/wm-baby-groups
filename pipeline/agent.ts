@@ -5,6 +5,7 @@ import type { SourceConfig } from "./sources";
 const AgentRecordSchema = z.object({
   sourceRef: z.string().min(1),
   title: z.string().min(1),
+  category: z.string().nullable().default(null),
   description: z.string().default(""),
   venueName: z.string().min(1),
   addressLines: z.array(z.string()).default([]),
