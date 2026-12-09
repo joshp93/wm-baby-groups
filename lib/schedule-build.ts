@@ -1,4 +1,4 @@
-import type { Schedule } from "../lib/schema";
+import type { Schedule } from "./schema";
 
 const DAY_NUMBER: Record<string, number> = {
   SU: 0,
@@ -90,3 +90,4 @@ export function buildSchedule(
     ...(input.termTimeOnly ? { termTimeOnly: true } : {}),
   };
 }
+

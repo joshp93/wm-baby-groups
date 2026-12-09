@@ -8,7 +8,7 @@ import { fetchDocument, type FetchedDocument } from "./fetch";
 import { geocodePostcode, type GeoResult } from "./geocode";
 import { idFromSourceRef, listingIdFor } from "./identity";
 import { boroughFromDistrict, decidePublication } from "./publication";
-import { buildSchedule } from "./schedule-build";
+import { buildSchedule } from "../lib/schedule-build";
 import { getSource, SOURCES, type SourceConfig } from "./sources";
 import { createStore, resolveStoreConfig } from "./store";
 import { markMissing, mergeListing } from "./store/merge";
@@ -416,3 +416,4 @@ main().catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);
 });
+

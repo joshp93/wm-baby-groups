@@ -588,10 +588,19 @@ M1 and M2 together are the critical path; everything after is additive.
   `europe-west2` and deny-all rules. The choice of static export over App
   Hosting is deliberate: the public site needs no server, and App Hosting
   returns when the admin portal does.
-- **Known gap:** the pipeline cannot write to the deployed Firestore yet —
-  the Admin SDK needs application-default credentials (`gcloud`, not installed
-  here). Local runs use the file store; production writes belong with the
-  scheduled Cloud Run job in M8.
+- **Known gap, now closed:** ADC is configured (`gcloud auth application-default
+  login` with `wm-baby-groups` as the quota project), and production Firestore
+  holds the 135 records. The scheduled job should still use a service account
+  rather than a person's credentials.
+- **M3 mostly shipped.** The queue at `/admin`: email/password sign-in, an
+  allowlist in `config/admins`, and five callable functions (`whoami`, `queue`,
+  `save`, `review`, `remove`). Edits are stored as `overrides` so ingest cannot
+  undo them, every mutation writes an `auditLog` entry, and rejected records are
+  retained rather than deleted. Verified end to end against production with a
+  throwaway admin: queue → no-op save → approve → reopen, then the test user and
+  its audit entries were removed.
+- **Outstanding for M3:** Google sign-in (needs an OAuth client in the console),
+  organiser submissions and the claim flow, and a diff view in the admin.
 - **Outstanding for M1:** the Sandwell vision extractor (needs a model key), an
   MCP transport (the tools are plain modules today), and the golden-set eval
   harness.

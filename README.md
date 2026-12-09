@@ -46,6 +46,29 @@ The project is `wm-baby-groups` (see `.firebaserc`). Firestore lives in
 `europe-west2`, and `firestore.rules` denies all client access — the site reads a
 static snapshot, and only the Admin SDK writes.
 
+## Admin
+
+The review queue is at <https://wm-baby-groups.web.app/admin>. It is a static
+page (excluded in `robots.txt`) that talks to callable Cloud Functions in
+`europe-west2`; nothing is server-rendered.
+
+- **Sign-in**: Firebase Auth, email/password. Google sign-in needs an OAuth
+  client, which is a console toggle; email/password was enabled through the
+  Identity Platform API instead.
+- **Access**: `config/admins` holds `{ emails: [...] }`. Anyone else gets
+  `permission-denied`, whatever their account.
+- **Writes**: the admin never touches Firestore directly. Rules deny everything;
+  the functions use the Admin SDK and validate every edit against the shared
+  schema.
+- **Functions**: `whoami`, `queue`, `save`, `review` (approve / reject / reopen),
+  `remove`.
+- **Edits become overrides**, so the next ingest cannot undo a reviewer's fix.
+- **Every mutation writes an `auditLog` entry** with the actor, the before and
+  after values.
+
+`functions/src/schema.ts` is generated from `lib/schema.ts` at build time, so
+there is still one definition of a record.
+
 Useful scripts:
 
 | Script | What it does |

@@ -66,3 +66,9 @@ next-env.d.ts
 # generated KML
 /public/listings.kml
 
+
+# cloud functions
+/functions/node_modules/
+/functions/lib/
+/functions/src/schema.ts
+

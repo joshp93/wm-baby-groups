@@ -82,8 +82,12 @@ counts plus KML assertions. It is the fastest way to check a layout change.
 | `pipeline/run.ts` | CLI that runs one source end to end |
 | `pipeline/extract/` | Per-source extractors (`birmingham.ts` is the reference) |
 | `briefs/` | Agent briefs, one per source |
-| `firebase.json` | Hosting + Firestore config for the `wm-baby-groups` project |
+| `firebase.json` | Hosting + Firestore + Functions config for `wm-baby-groups` |
 | `firestore.rules` | Deny-all: clients never read or write Firestore |
+| `functions/` | Callable Cloud Functions: the only write path for admin |
+| `functions/src/schema.ts` | Generated from `lib/schema.ts` at build — never edit |
+| `app/admin/` | Static review queue page, talks to the callables |
+| `config/admins` (Firestore) | `{ emails: [...] }` allowlist |
 | `scripts/copy-maplibre-worker.mjs` | Required build step (see gotchas) |
 
 ## Rules that matter
@@ -117,6 +121,11 @@ needing a server belongs in the admin app, and means moving to App Hosting.
 place that resolves `overrides` and `review.status`. A rejected record stays
 rejected, an approved one stays published, and neither is expired by a missed
 run. Do not re-derive status anywhere else.
+
+**Admin writes go through Cloud Functions.** `firestore.rules` denies all client
+access by design. Adding an admin feature means adding a callable in
+`functions/src/index.ts`, not a client write. The functions' schema is generated
+from `lib/schema.ts` at build time, so change the app's copy and rebuild.
 
 **Tags come from `lib/tags.ts`.** Do not invent tag strings in data or
 components; add them to the vocabulary so the tagger and the UI stay in step.

@@ -1,0 +1,626 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signOut,
+  type User,
+} from "firebase/auth";
+import { httpsCallable } from "firebase/functions";
+import { buildSchedule } from "@/lib/schedule-build";
+import { ListingSchema, type Listing } from "@/lib/schema";
+import { TAGS } from "@/lib/tags";
+import { auth, functions } from "./firebase";
+
+interface StoredListing {
+  id: string;
+  sourceId: string;
+  listing: Listing;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  missCount: number;
+  review?: { status: string; by?: string; at?: string; note?: string };
+  updatedAt: string;
+}
+
+interface Draft {
+  title: string;
+  venueName: string;
+  addressLines: string;
+  postcode: string;
+  days: string[];
+  start: string;
+  end: string;
+  tags: string[];
+}
+
+const DAYS: Array<[string, string]> = [
+  ["MO", "Mon"],
+  ["TU", "Tue"],
+  ["WE", "Wed"],
+  ["TH", "Thu"],
+  ["FR", "Fri"],
+  ["SA", "Sat"],
+  ["SU", "Sun"],
+];
+
+const callWhoami = httpsCallable<unknown, { email: string | null; admin: boolean }>(
+  functions,
+  "whoami",
+);
+const callQueue = httpsCallable<{ status: string; limit: number }, { records: StoredListing[] }>(
+  functions,
+  "queue",
+);
+const callSave = httpsCallable<
+  { id: string; listing: Listing },
+  { changedFields: string[] }
+>(functions, "save");
+const callReview = httpsCallable<{ id: string; decision: "approve" | "reject" | "reopen" }>(
+  functions,
+  "review",
+);
+const callRemove = httpsCallable<{ id: string }, { deleted: string }>(functions, "remove");
+
+/**
+ * Converts a listing into editable form state.
+ *
+ * @param listing Stored listing.
+ * @returns Form draft.
+ */
+function toDraft(listing: Listing): Draft {
+  const rule = listing.schedule?.rrule;
+  const days = rule ? (/BYDAY=([A-Z,]+)/.exec(rule)?.[1].split(",") ?? []) : [];
+  const start = listing.schedule?.dtstart.slice(11, 16) ?? "";
+
+  let end = "";
+  if (start && listing.schedule) {
+    const [hours, minutes] = start.split(":").map(Number);
+    const total = hours * 60 + minutes + listing.schedule.durationMins;
+    end = `${String(Math.floor(total / 60) % 24).padStart(2, "0")}:${String(
+      total % 60,
+    ).padStart(2, "0")}`;
+  }
+
+  return {
+    title: listing.title,
+    venueName: listing.venue.name,
+    addressLines: listing.venue.addressLines.join("\n"),
+    postcode: listing.venue.postcode,
+    days,
+    start,
+    end,
+    tags: [...listing.tags],
+  };
+}
+
+/**
+ * Applies a draft back onto a listing.
+ *
+ * @param listing Original listing.
+ * @param draft Edited form state.
+ * @returns The updated listing.
+ */
+function fromDraft(listing: Listing, draft: Draft): Listing {
+  const schedule =
+    draft.days.length > 0 && draft.start && draft.end
+      ? buildSchedule({
+          days: draft.days,
+          start: draft.start,
+          end: draft.end,
+          termTimeOnly: listing.schedule?.termTimeOnly ?? false,
+        })
+      : null;
+
+  return {
+    ...listing,
+    title: draft.title.trim(),
+    schedule,
+    tags: draft.tags,
+    venue: {
+      ...listing.venue,
+      name: draft.venueName.trim(),
+      addressLines: draft.addressLines
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean),
+      postcode: draft.postcode.trim().toUpperCase(),
+    },
+  };
+}
+
+/**
+ * Admin review queue: sign in, fix a record, approve or reject it.
+ *
+ * @returns The admin page.
+ */
+export default function AdminPage() {
+  const [user, setUser] = useState<User | null | undefined>(undefined);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [records, setRecords] = useState<StoredListing[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [edits, setEdits] = useState<{ id: string; draft: Draft } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [signInMessage, setSignInMessage] = useState<string | null>(null);
+
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+
+  const selected = records.find((record) => record.id === selectedId) ?? null;
+
+  const draft = useMemo<Draft | null>(() => {
+    if (!selected) return null;
+    return edits?.id === selected.id ? edits.draft : toDraft(selected.listing);
+  }, [selected, edits]);
+
+  const setDraft = (next: Draft) => {
+    if (selected) setEdits({ id: selected.id, draft: next });
+  };
+
+  const refresh = useCallback(async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await callQueue({ status: "needs_review", limit: 200 });
+      setRecords(result.data.records);
+      setSelectedId((current) => current ?? result.data.records[0]?.id ?? null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "could not load queue");
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    return onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      setRecords([]);
+      setSelectedId(null);
+      setEdits(null);
+
+      if (!nextUser) {
+        setIsAdmin(false);
+        return;
+      }
+
+      try {
+        const who = await callWhoami();
+        setIsAdmin(who.data.admin);
+        if (who.data.admin) await refresh();
+      } catch {
+        setIsAdmin(false);
+      }
+    });
+  }, [refresh]);
+
+
+  const handleSignIn = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+    } catch {
+      setError("sign-in failed — check the email and password");
+    }
+  };
+
+  const handleReset = async () => {
+    if (!email) {
+      setError("enter your email first");
+      return;
+    }
+    setError(null);
+    setSignInMessage(null);
+    try {
+      await sendPasswordResetEmail(auth, email);
+      setSignInMessage("reset email sent — check your inbox");
+    } catch {
+      setError("could not send the reset email");
+    }
+  };
+
+  const handleSave = async () => {
+    if (!selected || !draft) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+
+    const updated = fromDraft(selected.listing, draft);
+    const parsed = ListingSchema.safeParse(updated);
+    if (!parsed.success) {
+      setError(
+        parsed.error.issues
+          .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+          .join("; "),
+      );
+      setBusy(false);
+      return;
+    }
+
+    try {
+      const result = await callSave({ id: selected.id, listing: parsed.data });
+      setNotice(
+        result.data.changedFields.length === 0
+          ? "no changes"
+          : `saved: ${result.data.changedFields.join(", ")}`,
+      );
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "save failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReview = async (decision: "approve" | "reject" | "reopen") => {
+    if (!selected) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await callReview({ id: selected.id, decision });
+      setNotice(`${decision}d`);
+      setSelectedId(null);
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "review failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemove = async () => {
+    if (!selected) return;
+    if (!window.confirm("Delete this record permanently?")) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await callRemove({ id: selected.id });
+      setNotice("deleted");
+      setSelectedId(null);
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "delete failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExport = () => {
+    if (!selected) return;
+    const blob = new Blob([JSON.stringify(selected, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${selected.id}.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (user === undefined) {
+    return <p className="p-8 text-sm text-stone-500">Checking sign-in…</p>;
+  }
+
+  if (!user) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center p-6">
+        <form
+          onSubmit={handleSignIn}
+          className="w-full max-w-sm space-y-3 rounded-2xl border border-stone-200 bg-white p-6"
+        >
+          <h1 className="text-lg font-semibold text-stone-900">Admin sign-in</h1>
+          <p className="text-xs text-stone-500">
+            Review queue for West Midlands baby groups.
+          </p>
+          <label className="block text-xs font-medium text-stone-600">
+            Email
+            <input
+              type="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
+              required
+            />
+          </label>
+          <label className="block text-xs font-medium text-stone-600">
+            Password
+            <input
+              type="password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
+              required
+            />
+          </label>
+          {error ? <p className="text-xs text-red-600">{error}</p> : null}
+          {signInMessage ? (
+            <p className="text-xs text-emerald-700">{signInMessage}</p>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => void handleReset()}
+            className="w-full text-xs text-stone-500 underline"
+          >
+            Email me a reset link
+          </button>
+          <button
+            type="submit"
+            className="w-full rounded-lg bg-stone-900 px-3 py-2 text-sm font-semibold text-white"
+          >
+            Sign in
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  if (!isAdmin) {
+    return (
+      <div className="p-8 text-sm text-stone-700">
+        Signed in as {user.email}, which is not on the admin list.
+        <button
+          type="button"
+          onClick={() => void signOut(auth)}
+          className="ml-2 underline"
+        >
+          Sign out
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-dvh flex-col">
+      <header className="flex items-center gap-3 border-b border-stone-200 bg-white px-4 py-2.5">
+        <h1 className="text-sm font-semibold text-stone-900">Review queue</h1>
+        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+          {records.length} waiting
+        </span>
+        <div className="ml-auto flex items-center gap-3 text-xs text-stone-500">
+          <Link href="/" className="underline">
+            View site
+          </Link>\n          <span>{user.email}</span>
+          <button type="button" onClick={() => void signOut(auth)} className="underline">
+            Sign out
+          </button>
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1">
+        <aside className="w-80 shrink-0 overflow-y-auto border-r border-stone-200 bg-white">
+          {records.length === 0 ? (
+            <p className="p-4 text-xs text-stone-500">
+              {busy ? "Loading…" : "Nothing waiting for review."}
+            </p>
+          ) : null}
+          <ul>
+            {records.map((record) => (
+              <li key={record.id}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(record.id)}
+                  className={`w-full border-b border-stone-100 px-4 py-3 text-left text-sm ${
+                    record.id === selectedId ? "bg-teal-50" : "hover:bg-stone-50"
+                  }`}
+                >
+                  <span className="block truncate font-medium text-stone-900">
+                    {record.listing.title}
+                  </span>
+                  <span className="block truncate text-xs text-stone-500">
+                    {record.listing.venue.name} · {record.listing.venue.borough}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </aside>
+
+        <main className="min-w-0 flex-1 overflow-y-auto p-6">
+          {error ? (
+            <p className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">
+              {error}
+            </p>
+          ) : null}
+          {notice ? (
+            <p className="mb-4 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+              {notice}
+            </p>
+          ) : null}
+
+          {!selected || !draft ? (
+            <p className="text-sm text-stone-500">Select a record to review.</p>
+          ) : (
+            <div className="max-w-3xl space-y-4">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500">
+                <span>id {selected.id}</span>
+                <span>·</span>
+                <span>{selected.listing.venue.borough}</span>
+                <span>·</span>
+                <span>last seen {selected.lastSeenAt.slice(0, 10)}</span>
+                <a
+                  href={selected.listing.sourceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline"
+                >
+                  source
+                </a>
+              </div>
+
+              <label className="block text-xs font-medium text-stone-600">
+                Title
+                <input
+                  value={draft.title}
+                  onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+                  className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
+                />
+              </label>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-xs font-medium text-stone-600">
+                  Venue
+                  <input
+                    value={draft.venueName}
+                    onChange={(event) =>
+                      setDraft({ ...draft, venueName: event.target.value })
+                    }
+                    className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
+                  />
+                </label>
+                <label className="block text-xs font-medium text-stone-600">
+                  Postcode
+                  <input
+                    value={draft.postcode}
+                    onChange={(event) =>
+                      setDraft({ ...draft, postcode: event.target.value })
+                    }
+                    className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
+                  />
+                </label>
+              </div>
+
+              <label className="block text-xs font-medium text-stone-600">
+                Address lines (one per line)
+                <textarea
+                  value={draft.addressLines}
+                  onChange={(event) =>
+                    setDraft({ ...draft, addressLines: event.target.value })
+                  }
+                  rows={2}
+                  className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
+                />
+              </label>
+
+              <fieldset className="rounded-lg border border-stone-200 p-3">
+                <legend className="px-1 text-xs font-medium text-stone-600">
+                  Sessions
+                </legend>
+                <div className="flex flex-wrap gap-3 text-xs text-stone-700">
+                  {DAYS.map(([code, label]) => (
+                    <label key={code} className="flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={draft.days.includes(code)}
+                        onChange={(event) =>
+                          setDraft({
+                            ...draft,
+                            days: event.target.checked
+                              ? [...draft.days, code]
+                              : draft.days.filter((day) => day !== code),
+                          })
+                        }
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+                <div className="mt-3 flex items-center gap-2 text-xs text-stone-700">
+                  <label className="flex items-center gap-1">
+                    Start
+                    <input
+                      type="time"
+                      value={draft.start}
+                      onChange={(event) => setDraft({ ...draft, start: event.target.value })}
+                      className="rounded border border-stone-200 px-2 py-1"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1">
+                    End
+                    <input
+                      type="time"
+                      value={draft.end}
+                      onChange={(event) => setDraft({ ...draft, end: event.target.value })}
+                      className="rounded border border-stone-200 px-2 py-1"
+                    />
+                  </label>
+                </div>
+              </fieldset>
+
+              <fieldset className="rounded-lg border border-stone-200 p-3">
+                <legend className="px-1 text-xs font-medium text-stone-600">Tags</legend>
+                <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto text-[11px] text-stone-700">
+                  {Object.keys(TAGS).map((tag) => (
+                    <label key={tag} className="flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={draft.tags.includes(tag)}
+                        onChange={(event) =>
+                          setDraft({
+                            ...draft,
+                            tags: event.target.checked
+                              ? [...draft.tags, tag]
+                              : draft.tags.filter((value) => value !== tag),
+                          })
+                        }
+                      />
+                      {tag}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+
+              <div className="flex flex-wrap gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => void handleSave()}
+                  disabled={busy}
+                  className="rounded-lg bg-stone-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                >
+                  Save edits
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleReview("approve")}
+                  disabled={busy || !selected.listing.schedule}
+                  className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                >
+                  Approve
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleReview("reject")}
+                  disabled={busy}
+                  className="rounded-lg border border-stone-300 px-4 py-2 text-sm font-semibold text-stone-700 disabled:opacity-50"
+                >
+                  Reject
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExport}
+                  className="rounded-lg border border-stone-300 px-4 py-2 text-sm font-semibold text-stone-700"
+                >
+                  Export JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRemove()}
+                  disabled={busy}
+                  className="ml-auto rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-700 disabled:opacity-50"
+                >
+                  Delete
+                </button>
+              </div>
+
+              {selected.listing.schedule ? null : (
+                <p className="text-xs text-amber-700">
+                  No day or time set — add one before approving.
+                </p>
+              )}
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+
+
+

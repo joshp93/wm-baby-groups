@@ -14,7 +14,14 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Copied from node_modules by scripts/copy-maplibre-worker.mjs.
     "public/vendor/**",
+    // Local scratch space: caches and one-off scripts.
+    ".cache/**",
+    // Cloud Functions are built separately.
+    "functions/lib/**",
+    "functions/node_modules/**",
   ]),
 ]);
 
 export default eslintConfig;
+
+

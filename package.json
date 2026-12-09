@@ -15,9 +15,10 @@
     "test": "tsx --test pipeline/pipeline.test.ts pipeline/schedule-text.test.ts pipeline/normalise.test.ts pipeline/robots.test.ts pipeline/tagging.test.ts pipeline/store/merge.test.ts",
     "snapshot": "tsx pipeline/publish.ts",
     "emulators": "firebase emulators:start --only firestore --project demo-wm-baby-groups",
-    "deploy": "npm run snapshot && npm run build && firebase deploy --only hosting,firestore:rules,firestore:indexes"
+    "deploy": "npm run snapshot && npm run build && firebase deploy --only hosting,functions,firestore:rules,firestore:indexes"
   },
   "dependencies": {
+    "firebase": "^13.4.0",
     "firebase-admin": "^14.6.0",
     "maplibre-gl": "^6.21.0",
     "next": "16.5.1",
