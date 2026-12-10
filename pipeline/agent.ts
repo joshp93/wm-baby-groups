@@ -1,9 +1,10 @@
 import { z } from "zod";
 import type { ExtractedRecord, ExtractionResult } from "./extract/types";
+import { buildPrompt } from "./prompt";
 import type { SourceConfig } from "./sources";
 
 const AgentRecordSchema = z.object({
-  sourceRef: z.string().min(1),
+  sourceRef: z.string().min(1).optional(),
   title: z.string().min(1),
   category: z.string().nullable().default(null),
   description: z.string().default(""),
@@ -160,10 +161,7 @@ export async function extractWithAgent({
     dataUrls.push(await toDataUrl(image));
   }
 
-  const prompt =
-    `Source: ${source.name}\nURL: ${source.url}\n\n` +
-    `Return JSON of the form {"records": [...]}.\n\n` +
-    trimmed;
+  const prompt = buildPrompt(source, trimmed);
 
   const response = await fetch(`${config.baseUrl}/chat/completions`, {
     method: "POST",
@@ -194,13 +192,26 @@ export async function extractWithAgent({
   const content = payload.choices?.[0]?.message?.content;
   if (!content) throw new Error("agent returned an empty response");
 
-  const parsed = AgentResponseSchema.parse(JSON.parse(content));
+  const payloadJson: unknown = JSON.parse(content);
+  const parsed = AgentResponseSchema.safeParse(payloadJson);
 
-  const records: ExtractedRecord[] = parsed.records.map((record) => ({
+  if (!parsed.success) {
+    const issues = parsed.error.issues
+      .slice(0, 4)
+      .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
+      .join("; ");
+    throw new Error(
+      `agent returned the wrong shape (${issues})\n--- raw response ---\n${content.slice(0, 2000)}`,
+    );
+  }
+
+  const records: ExtractedRecord[] = parsed.data.records.map((record, index) => ({
     ...record,
+    sourceRef: record.sourceRef ?? `record-${index}`,
     contact:
       record.contact?.phone || record.contact?.email ? record.contact : undefined,
   }));
 
   return { records, skipped: [] };
 }
+
