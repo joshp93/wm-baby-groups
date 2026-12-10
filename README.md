@@ -230,6 +230,19 @@ against the previous run, so a broken extractor fails the job instead of quietly
 emptying the map. **Alerting is not wired yet**: attach a Cloud Monitoring alert
 policy to failed executions of `wm-baby-groups-pipeline` to be notified.
 
+The job ingests whatever is in `WM_SOURCES` (space-separated), defaulting to
+`birmingham-forward-steps`, so a new source has to be switched on deliberately:
+
+```bash
+gcloud run jobs update wm-baby-groups-pipeline \
+  --set-env-vars=WM_PROJECT_ID=wm-baby-groups,WM_SOURCES="birmingham-forward-steps sandwell-family-hubs" \
+  --set-secrets=WM_AGENT_API_KEY=wm-agent-api-key:latest \
+  --region=europe-west2
+```
+
+A **£15 monthly budget with alerts at 50%, 90% and 100%** covers the project, so
+nightly model spend cannot run away unnoticed.
+
 ## Stack and why
 
 | Choice | Reason |
