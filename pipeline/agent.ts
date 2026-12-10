@@ -59,16 +59,15 @@ export type UserContentPart =
  * @returns Configuration, or null when the agent is not set up.
  */
 export function agentConfigFromEnv(): AgentConfig | null {
-  const apiKey = process.env.WM_AGENT_API_KEY;
+  const apiKey = process.env.WM_AGENT_API_KEY?.trim();
   if (!apiKey) return null;
 
   return {
-    baseUrl: (process.env.WM_AGENT_BASE_URL ?? "https://api.openai.com/v1").replace(
-      /\/$/,
-      "",
-    ),
+    baseUrl: (process.env.WM_AGENT_BASE_URL ?? "https://api.openai.com/v1")
+      .trim()
+      .replace(/\/$/, ""),
     apiKey,
-    model: process.env.WM_AGENT_MODEL ?? "gpt-4.1-mini",
+    model: process.env.WM_AGENT_MODEL?.trim() || "gpt-4.1-mini",
   };
 }
 
@@ -214,4 +213,5 @@ export async function extractWithAgent({
 
   return { records, skipped: [] };
 }
+
 
