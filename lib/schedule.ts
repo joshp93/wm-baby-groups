@@ -47,20 +47,39 @@ function minutesOf(value: string): number | null {
   return Number(match[1]) * 60 + Number(match[2]);
 }
 
+const DAY_CODES = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
+
+const SHORT_DAYS: Record<string, string> = {
+  MO: "Mon",
+  TU: "Tue",
+  WE: "Wed",
+  TH: "Thu",
+  FR: "Fri",
+  SA: "Sat",
+  SU: "Sun",
+};
+
 /**
- * Returns the times a schedule runs on each of its days.
+ * Returns the times a schedule runs on a given weekday.
  *
- * A listing that runs twice a day stores both slots; older records store one
- * time in `dtstart`/`durationMins`.
+ * Per-day slots win when present; otherwise the day runs the shared slots, or
+ * the single time encoded in `dtstart`/`durationMins`.
  *
  * @param schedule Stored schedule.
  * @param start Wall-clock date parsed from `dtstart`.
+ * @param dayCode Weekday code for the date being expanded.
  * @returns Start and end times for the day.
  */
 function timesOf(
   schedule: Schedule,
   start: Date,
+  dayCode: string,
 ): Array<{ start: string; end: string }> {
+  if (schedule.slotsByDay) {
+    const byDay: Record<string, Array<{ start: string; end: string }>> =
+      schedule.slotsByDay;
+    return byDay[dayCode] ?? [];
+  }
   if (schedule.slots?.length) return schedule.slots;
 
   const startMinutes = start.getUTCHours() * 60 + start.getUTCMinutes();
@@ -87,10 +106,12 @@ export function expandSchedule(
   windowEnd: Date,
 ): ExpandedSession[] {
   const start = toWallClockDate(schedule.dtstart);
-  const slots = timesOf(schedule, start);
 
-  const build = (day: Date): ExpandedSession[] =>
-    slots.flatMap((slot) => {
+  const build = (day: Date): ExpandedSession[] => {
+    const dayCode = DAY_CODES[day.getUTCDay()];
+    const slots = timesOf(schedule, start, dayCode);
+
+    return slots.flatMap((slot) => {
       const slotStart = new Date(day.getTime());
       const startMinutes = minutesOf(slot.start);
       const endMinutes = minutesOf(slot.end);
@@ -109,6 +130,7 @@ export function expandSchedule(
 
       return [{ start: slotStart, end: slotEnd }];
     });
+  };
 
   if (schedule.kind === "oneoff") {
     return start >= windowStart && start < windowEnd ? build(start) : [];
@@ -156,7 +178,21 @@ const RRULE_DAYS: Record<string, string> = {
  */
 export function describeSchedule(schedule: Schedule): string {
   const start = toWallClockDate(schedule.dtstart);
-  const times = timesOf(schedule, start)
+
+  if (schedule.slotsByDay) {
+    const parts = Object.entries(schedule.slotsByDay).map(
+      ([day, slots]) =>
+        `${SHORT_DAYS[day] ?? day} ${slots
+          .map((slot) => `${slot.start}–${slot.end}`)
+          .join(" and ")}`,
+    );
+
+    return schedule.kind === "oneoff"
+      ? `${longDateFormatter.format(start)}, ${parts.join(" · ")}`
+      : parts.join(" · ");
+  }
+
+  const times = timesOf(schedule, start, "MO")
     .map((slot) => `${slot.start}–${slot.end}`)
     .join(" and ");
 
@@ -216,4 +252,5 @@ export function buildOccurrences(
       a.listing.title.localeCompare(b.listing.title),
   );
 }
+
 

@@ -148,12 +148,17 @@ function buildListing(
   const schedule = record.schedule
     ? buildSchedule({
         days: record.schedule.days,
-        slots: record.schedule.slots,
+        ...(record.schedule.slots ? { slots: record.schedule.slots } : {}),
+        ...(record.schedule.slotsByDay
+          ? { slotsByDay: record.schedule.slotsByDay }
+          : {}),
         termTimeOnly: record.termTimeOnly,
       })
     : null;
 
-  const firstSlot = record.schedule?.slots[0];
+  const firstDay = record.schedule?.days[0] ?? "";
+  const firstSlot =
+    record.schedule?.slotsByDay?.[firstDay]?.[0] ?? record.schedule?.slots?.[0];
 
   const listing: Listing = {
     id:

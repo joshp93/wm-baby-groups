@@ -1,7 +1,9 @@
 export interface ExtractedSchedule {
   days: string[];
-  /** One entry per session in the day. */
-  slots: Array<{ start: string; end: string }>;
+  /** Slots shared by every day. */
+  slots?: Array<{ start: string; end: string }>;
+  /** Per-day slots when the days differ. */
+  slotsByDay?: Record<string, Array<{ start: string; end: string }>>;
 }
 
 /**

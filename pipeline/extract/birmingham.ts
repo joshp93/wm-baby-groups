@@ -71,7 +71,11 @@ export function extractBirminghamForwardSteps(html: string): ExtractionResult {
         addressLines: venue.addressLines,
         postcode: venue.postcode,
         schedule: parsed
-          ? { days: parsed.days, slots: parsed.slots }
+          ? {
+              days: parsed.days,
+              ...(parsed.slots ? { slots: parsed.slots } : {}),
+              ...(parsed.slotsByDay ? { slotsByDay: parsed.slotsByDay } : {}),
+            }
           : null,
         termTimeOnly: parsed?.termTimeOnly ?? false,
         ages,

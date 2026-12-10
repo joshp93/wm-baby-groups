@@ -28,16 +28,23 @@ export interface ParsedSlot {
 export interface ParsedSchedule {
   /** Weekday codes the session runs on. */
   days: string[];
-  /** One entry per session in the day; several means it runs more than once. */
-  slots: ParsedSlot[];
+  /** Slots shared by every day. Absent when the days differ. */
+  slots?: ParsedSlot[];
+  /** Per-day slots, when the days don't all run the same times. */
+  slotsByDay?: Record<string, ParsedSlot[]>;
   termTimeOnly: boolean;
   /** True when the day/time pairing is not knowable from the text. */
   ambiguous: boolean;
   raw: string;
 }
 
-const RANGE_PATTERN =
+const RANGE_SOURCE =
   /(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:to|-|–|until)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/g;
+
+interface Range {
+  start: number;
+  end: number;
+}
 
 /**
  * Rewrites the ways councils write times into something parseable.
@@ -60,7 +67,7 @@ function normaliseText(input: string): string {
  * Converts a matched time to minutes from midnight.
  *
  * Times without an am/pm suffix and with an hour of 7 or less are treated as
- * afternoon, which is what `1.00 to 2:30` and `6.30 to 8.00` mean in practice.
+ * afternoon, which is what `1.00 to 2:30` means in practice.
  *
  * @param hour Hour digits.
  * @param minute Optional minute digits.
@@ -97,30 +104,123 @@ function formatMinutes(minutes: number): string {
 }
 
 /**
- * Extracts weekday codes in the order they appear, without duplicates.
+ * Reads the weekday code for a word, allowing plurals.
+ *
+ * @param token Lowercase word.
+ * @returns The code, or undefined when it is not a day.
+ */
+function dayCodeFor(token: string): string | undefined {
+  return DAY_CODES[token] ?? DAY_CODES[token.replace(/s$/, "")];
+}
+
+interface Event {
+  index: number;
+  kind: "day" | "range";
+  code?: string;
+  range?: Range;
+}
+
+/**
+ * Walks the text in order, recording which day names and which time ranges
+ * appear where. Order is what lets us tell "different times on different days"
+ * from "the same times every day".
  *
  * @param text Normalised schedule text.
- * @returns RRULE day codes.
+ * @returns Events sorted by position.
  */
-function extractDays(text: string): string[] {
-  const days: string[] = [];
+function scanEvents(text: string): Event[] {
+  const events: Event[] = [];
 
   for (const match of text.matchAll(/\b([a-z]+)\b/g)) {
-    const token = match[1];
-    const code = DAY_CODES[token] ?? DAY_CODES[token.replace(/s$/, "")];
-    if (code && !days.includes(code)) days.push(code);
+    const code = dayCodeFor(match[1]);
+    if (code) events.push({ index: match.index ?? 0, kind: "day", code });
   }
 
-  return days;
+  for (const match of text.matchAll(RANGE_SOURCE)) {
+    const start = toMinutes(match[1], match[2], match[3]);
+    const end = toMinutes(match[4], match[5], match[6]);
+    if (start === null || end === null) continue;
+
+    const normalisedEnd = end <= start ? end + 12 * 60 : end;
+    if (normalisedEnd <= start) continue;
+
+    events.push({
+      index: match.index ?? 0,
+      kind: "range",
+      range: { start, end: normalisedEnd },
+    });
+  }
+
+  return events.sort((a, b) => a.index - b.index);
+}
+
+/**
+ * Groups events into day blocks: the days that were named, and the ranges that
+ * followed them.
+ *
+ * @param events Ordered events.
+ * @returns One group per run of days and its ranges.
+ */
+function groupEvents(events: Event[]): Array<{ days: string[]; ranges: Range[] }> {
+  const groups: Array<{ days: string[]; ranges: Range[] }> = [];
+  let pendingDays: string[] = [];
+  let current: { days: string[]; ranges: Range[] } | null = null;
+
+  for (const event of events) {
+    if (event.kind === "day") {
+      if (current && current.ranges.length > 0) {
+        groups.push(current);
+        current = null;
+      }
+      pendingDays.push(event.code ?? "");
+      continue;
+    }
+
+    if (!current) {
+      current = { days: [...pendingDays], ranges: [] };
+      pendingDays = [];
+    }
+
+    if (event.range) current.ranges.push(event.range);
+  }
+
+  if (current) groups.push(current);
+  return groups;
+}
+
+/**
+ * Formats a range as a slot, dropping duplicates.
+ *
+ * @param ranges Ranges in source order.
+ * @returns Slots, sorted by start time.
+ */
+function toSlots(ranges: Range[]): ParsedSlot[] {
+  const seen = new Set<string>();
+  const slots: ParsedSlot[] = [];
+
+  for (const range of [...ranges].sort((a, b) => a.start - b.start)) {
+    const slot = {
+      start: formatMinutes(range.start),
+      end: formatMinutes(range.end),
+    };
+    const key = `${slot.start}-${slot.end}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    slots.push(slot);
+  }
+
+  return slots;
 }
 
 /**
  * Parses free-text schedules such as `Wednesday 2.00 to 3.15` or
- * `Tuesday, Thursday 10.00 to 11.30, 1.00 to 2:30`.
+ * `Wednesday 9.30 to 11.30, 1.00 to 2.00, Thursday 9.30 to 11.30`.
  *
- * Several time ranges on the same day are treated as sessions run more than
- * once that day, which is how these listings actually work. Ranges that
- * overlap cannot be a sequence of sessions, so those stay ambiguous.
+ * Time ranges that follow a day name belong to that day, so a cell can carry
+ * different times on different days. Several ranges on one day are treated as
+ * sessions run more than once that day. When the grouping is unknowable —
+ * ranges before any day, or several days with several ranges that don't pair
+ * up — the result is marked ambiguous rather than guessed.
  *
  * @param input Raw `Days and times` value.
  * @returns Parsed schedule, or null when no time range can be read.
@@ -131,44 +231,57 @@ export function parseDaysAndTimes(input: string): ParsedSchedule | null {
 
   const text = normaliseText(raw);
   const termTimeOnly = /term[-\s]?time/.test(text);
-  const days = extractDays(text);
+  const groups = groupEvents(scanEvents(text));
 
-  const ranges: Array<{ start: number; end: number }> = [];
+  if (groups.length === 0) return null;
 
-  for (const match of text.matchAll(RANGE_PATTERN)) {
-    const start = toMinutes(match[1], match[2], match[3]);
-    const end = toMinutes(match[4], match[5], match[6]);
+  const byDay: Record<string, ParsedSlot[]> = {};
+  let ambiguous = false;
 
-    if (start === null || end === null) continue;
+  for (const group of groups) {
+    if (group.days.length === 0) {
+      // Times with no day named at all.
+      ambiguous = true;
+      continue;
+    }
 
-    const normalisedEnd = end <= start ? end + 12 * 60 : end;
-    if (normalisedEnd <= start) continue;
+    if (
+      group.days.length > 1 &&
+      group.ranges.length === group.days.length &&
+      group.ranges.length > 1
+    ) {
+      // "Monday, Tuesday, Wednesday 9.30–11.00, 9.30–11.30, 9.30–11.30"
+      group.days.forEach((day, index) => {
+        byDay[day] = toSlots([group.ranges[index]]);
+      });
+      continue;
+    }
 
-    ranges.push({ start, end: normalisedEnd });
+    if (group.days.length > 1 && group.ranges.length > 1) {
+      ambiguous = true;
+    }
+
+    for (const day of group.days) {
+      byDay[day] = toSlots(group.ranges);
+    }
   }
 
-  if (ranges.length === 0) return null;
+  const days = Object.keys(byDay);
+  if (days.length === 0) {
+    return { days: [], slots: [], termTimeOnly, ambiguous: true, raw };
+  }
 
-  const unique = ranges.filter(
-    (range, index) =>
-      ranges.findIndex(
-        (other) => other.start === range.start && other.end === range.end,
-      ) === index,
-  );
+  for (const slots of Object.values(byDay)) {
+    const overlapping = slots.some(
+      (slot, index) => index > 0 && slot.start < (slots[index - 1]?.end ?? ""),
+    );
+    if (overlapping) ambiguous = true;
+  }
 
-  unique.sort((a, b) => a.start - b.start);
-  const overlapping = unique.some(
-    (range, index) => index > 0 && range.start < unique[index - 1].end,
-  );
+  const signature = (day: string) => JSON.stringify(byDay[day]);
+  const uniform = days.every((day) => signature(day) === signature(days[0]));
 
-  return {
-    days,
-    slots: unique.map((range) => ({
-      start: formatMinutes(range.start),
-      end: formatMinutes(range.end),
-    })),
-    termTimeOnly,
-    ambiguous: days.length === 0 || overlapping,
-    raw,
-  };
+  return uniform
+    ? { days, slots: byDay[days[0]], termTimeOnly, ambiguous, raw }
+    : { days, slotsByDay: byDay, termTimeOnly, ambiguous, raw };
 }

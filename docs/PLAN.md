@@ -605,8 +605,10 @@ M1 and M2 together are the critical path; everything after is additive.
 - **Extraction refinements:** a listing that runs several times a day is now one
   record with `schedule.slots` (e.g. 10:00–12:00 and 13:00–14:30) instead of
   several records, and a listing with no date or time publishes with a warning
-  as long as the source prints a contact. Birmingham now yields 126 records:
-  123 published (2 withheld, 2 expired), up from 114.
+  as long as the source prints a contact. Where the source gives different times
+  on different days, `schedule.slotsByDay` keeps them apart instead of pooling
+  them. Birmingham now yields 126 records: 125 published, 0 needing review, 10
+  stale duplicates expired.
 - **Outstanding for M1:** the Sandwell vision extractor (needs a model key), an
   MCP transport (the tools are plain modules today), and the golden-set eval
   harness.

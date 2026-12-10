@@ -127,11 +127,13 @@ access by design. Adding an admin feature means adding a callable in
 `functions/src/index.ts`, not a client write. The functions' schema is generated
 from `lib/schema.ts` at build time, so change the app's copy and rebuild.
 
-**Schedules can hold several sessions a day.** `schedule.slots` lists them
-(10:00–12:00 and 13:00–14:30). Expansion, the schedule text, the admin editor
-and the ICS/KML output all have to use `slots` when present; `dtstart` and
-`durationMins` only describe the first slot. Overlapping slots are a parsing
-failure and go to review, not to the map.
+**Schedules can hold several sessions a day, and different times per day.**
+`schedule.slots` covers days that share times (10:00–12:00 and 13:00–14:30);
+`schedule.slotsByDay` covers days that differ (Wed 13:00–14:00 but Thu
+12:30–14:30) and wins when present. Expansion, the schedule text, the admin
+editor and the KML output all have to read both; `dtstart` and `durationMins`
+only describe the first slot. Anything still overlapping after parsing is a
+parsing failure and goes to review, not to the map.
 
 **An undated listing is only publishable with a contact.** No schedule is a
 warning on the site, not a review item, unless there is also no phone or email —

@@ -33,7 +33,7 @@ interface Draft {
   addressLines: string;
   postcode: string;
   days: string[];
-  slots: Array<{ start: string; end: string }>;
+  slotsByDay: Record<string, Array<{ start: string; end: string }>>;
   tags: string[];
   priceLabel: string;
   priceFree: boolean;
@@ -83,15 +83,25 @@ function toDraft(listing: Listing): Draft {
   const rule = listing.schedule?.rrule;
   const days = rule ? (/BYDAY=([A-Z,]+)/.exec(rule)?.[1].split(",") ?? []) : [];
 
-  let slots = listing.schedule?.slots ?? [];
-  if (slots.length === 0 && listing.schedule) {
+  const defaultSlot = (() => {
+    if (!listing.schedule) return [{ start: "", end: "" }];
+    if (listing.schedule.slots?.length) return listing.schedule.slots;
     const start = listing.schedule.dtstart.slice(11, 16);
     const [hours, minutes] = start.split(":").map(Number);
     const total = hours * 60 + minutes + listing.schedule.durationMins;
     const end = `${String(Math.floor(total / 60) % 24).padStart(2, "0")}:${String(
       total % 60,
     ).padStart(2, "0")}`;
-    slots = [{ start, end }];
+    return [{ start, end }];
+  })();
+
+  const sourceSlots = (listing.schedule?.slotsByDay ?? {}) as Record<
+    string,
+    Array<{ start: string; end: string }>
+  >;
+  const slotsByDay: Record<string, Array<{ start: string; end: string }>> = {};
+  for (const day of days) {
+    slotsByDay[day] = sourceSlots[day] ?? [...defaultSlot];
   }
 
   return {
@@ -101,7 +111,7 @@ function toDraft(listing: Listing): Draft {
     addressLines: listing.venue.addressLines.join("\n"),
     postcode: listing.venue.postcode,
     days,
-    slots: slots.length > 0 ? slots : [{ start: "", end: "" }],
+    slotsByDay,
     tags: [...listing.tags],
     priceLabel: listing.price.label,
     priceFree: listing.price.isFree,
@@ -121,12 +131,14 @@ function toDraft(listing: Listing): Draft {
  * @returns The updated listing.
  */
 function fromDraft(listing: Listing, draft: Draft): Listing {
-  const usable = draft.slots.filter((slot) => slot.start && slot.end);
+  const usableDays = draft.days.filter((day) =>
+    (draft.slotsByDay[day] ?? []).some((slot) => slot.start && slot.end),
+  );
   const schedule =
-    draft.days.length > 0 && usable.length > 0
+    usableDays.length > 0
       ? buildSchedule({
-          days: draft.days,
-          slots: usable,
+          days: usableDays,
+          slotsByDay: draft.slotsByDay,
           termTimeOnly: listing.schedule?.termTimeOnly ?? false,
         })
       : null;
@@ -722,79 +734,141 @@ export default function AdminPage() {
                       <input
                         type="checkbox"
                         checked={draft.days.includes(code)}
-                        onChange={(event) =>
+                        onChange={(event) => {
+                          if (event.target.checked) {
+                            setDraft({
+                              ...draft,
+                              days: [...draft.days, code],
+                              slotsByDay: {
+                                ...draft.slotsByDay,
+                                [code]: draft.slotsByDay[code] ?? [
+                                  { start: "", end: "" },
+                                ],
+                              },
+                            });
+                            return;
+                          }
+
+                          const slotsByDay = { ...draft.slotsByDay };
+                          delete slotsByDay[code];
                           setDraft({
                             ...draft,
-                            days: event.target.checked
-                              ? [...draft.days, code]
-                              : draft.days.filter((day) => day !== code),
-                          })
-                        }
+                            days: draft.days.filter((day) => day !== code),
+                            slotsByDay,
+                          });
+                        }}
                       />
                       {label}
                     </label>
                   ))}
                 </div>
-                <div className="mt-3 space-y-2">
-                  {draft.slots.map((slot, index) => (
-                    <div
-                      key={index}
-                      className="flex items-center gap-2 text-xs text-stone-700"
-                    >
-                      <label className="flex items-center gap-1">
-                        Start
-                        <input
-                          type="time"
-                          value={slot.start}
-                          onChange={(event) => {
-                            const slots = [...draft.slots];
-                            slots[index] = { ...slot, start: event.target.value };
-                            setDraft({ ...draft, slots });
-                          }}
-                          className="rounded border border-stone-200 px-2 py-1"
-                        />
-                      </label>
-                      <label className="flex items-center gap-1">
-                        End
-                        <input
-                          type="time"
-                          value={slot.end}
-                          onChange={(event) => {
-                            const slots = [...draft.slots];
-                            slots[index] = { ...slot, end: event.target.value };
-                            setDraft({ ...draft, slots });
-                          }}
-                          className="rounded border border-stone-200 px-2 py-1"
-                        />
-                      </label>
-                      {draft.slots.length > 1 ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDraft({
-                              ...draft,
-                              slots: draft.slots.filter((_, i) => i !== index),
-                            })
-                          }
-                          className="text-stone-500 underline"
-                        >
-                          Remove
-                        </button>
-                      ) : null}
-                    </div>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDraft({
-                        ...draft,
-                        slots: [...draft.slots, { start: "", end: "" }],
-                      })
-                    }
-                    className="text-[11px] text-teal-700 underline"
-                  >
-                    Add another time on the same day
-                  </button>
+
+                <div className="mt-3 space-y-3">
+                  {draft.days.length === 0 ? (
+                    <p className="text-xs text-stone-500">No days selected.</p>
+                  ) : null}
+                  {draft.days.map((day) => {
+                    const label = DAYS.find(([code]) => code === day)?.[1] ?? day;
+                    const slots = draft.slotsByDay[day] ?? [];
+
+                    return (
+                      <div key={day} className="rounded border border-stone-200 p-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-stone-700">
+                            {label}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft({
+                                ...draft,
+                                slotsByDay: {
+                                  ...draft.slotsByDay,
+                                  [day]: [...slots, { start: "", end: "" }],
+                                },
+                              })
+                            }
+                            className="text-[11px] text-teal-700 underline"
+                          >
+                            Add a time
+                          </button>
+                        </div>
+
+                        <div className="mt-2 space-y-2">
+                          {slots.map((slot, index) => (
+                            <div
+                              key={index}
+                              className="flex items-center gap-2 text-xs text-stone-700"
+                            >
+                              <label className="flex items-center gap-1">
+                                Start
+                                <input
+                                  type="time"
+                                  value={slot.start}
+                                  onChange={(event) => {
+                                    const next = slots.map((entry, position) =>
+                                      position === index
+                                        ? { ...entry, start: event.target.value }
+                                        : entry,
+                                    );
+                                    setDraft({
+                                      ...draft,
+                                      slotsByDay: {
+                                        ...draft.slotsByDay,
+                                        [day]: next,
+                                      },
+                                    });
+                                  }}
+                                  className="rounded border border-stone-200 px-2 py-1"
+                                />
+                              </label>
+                              <label className="flex items-center gap-1">
+                                End
+                                <input
+                                  type="time"
+                                  value={slot.end}
+                                  onChange={(event) => {
+                                    const next = slots.map((entry, position) =>
+                                      position === index
+                                        ? { ...entry, end: event.target.value }
+                                        : entry,
+                                    );
+                                    setDraft({
+                                      ...draft,
+                                      slotsByDay: {
+                                        ...draft.slotsByDay,
+                                        [day]: next,
+                                      },
+                                    });
+                                  }}
+                                  className="rounded border border-stone-200 px-2 py-1"
+                                />
+                              </label>
+                              {slots.length > 1 ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDraft({
+                                      ...draft,
+                                      slotsByDay: {
+                                        ...draft.slotsByDay,
+                                        [day]: slots.filter(
+                                          (_, position) => position !== index,
+                                        ),
+                                      },
+                                    })
+                                  }
+                                  className="text-stone-500 underline"
+                                >
+                                  Remove
+                                </button>
+                              ) : null}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </fieldset>
 
@@ -925,6 +999,8 @@ export default function AdminPage() {
     </div>
   );
 }
+
+
 
 
 
