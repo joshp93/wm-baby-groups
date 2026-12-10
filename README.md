@@ -203,6 +203,33 @@ npx tsx pipeline/verify.ts --store=firestore --project=wm-baby-groups
 npx tsx pipeline/verify.ts --dry-run --store=firestore --project=wm-baby-groups
 ```
 
+## Scheduled runs
+
+The pipeline runs nightly on Cloud Run Jobs, triggered by Cloud Scheduler at
+03:00 Europe/London. Each run ingests, verifies, then publishes to the data
+bucket — no site deploy involved.
+
+| Piece | Name |
+| --- | --- |
+| Image | `europe-west2-docker.pkg.dev/wm-baby-groups/pipeline/pipeline` |
+| Job | `wm-baby-groups-pipeline` (service account `pipeline-runner`) |
+| Trigger | `wm-baby-groups-nightly` (Cloud Scheduler, 03:00) |
+
+```bash
+# rebuild after changing the pipeline
+gcloud builds submit --tag=europe-west2-docker.pkg.dev/wm-baby-groups/pipeline/pipeline:latest .
+gcloud run jobs update wm-baby-groups-pipeline --image=europe-west2-docker.pkg.dev/wm-baby-groups/pipeline/pipeline:latest --region=europe-west2
+
+# run it now and watch
+gcloud scheduler jobs run wm-baby-groups-nightly --location=europe-west2
+gcloud run jobs executions list --job=wm-baby-groups-pipeline --region=europe-west2 --limit=3
+```
+
+`pipeline/run.ts` exits non-zero when the published count falls by more than 20%
+against the previous run, so a broken extractor fails the job instead of quietly
+emptying the map. **Alerting is not wired yet**: attach a Cloud Monitoring alert
+policy to failed executions of `wm-baby-groups-pipeline` to be notified.
+
 ## Stack and why
 
 | Choice | Reason |

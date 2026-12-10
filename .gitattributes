@@ -1,0 +1,2 @@
+# Shell scripts must keep LF endings: the pipeline image runs them directly.
+pipeline/entrypoint.sh text eol=lf

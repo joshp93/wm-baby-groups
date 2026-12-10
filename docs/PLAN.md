@@ -610,6 +610,12 @@ M1 and M2 together are the critical path; everything after is additive.
   resolves within 500 m of the stored coordinates. One failure flags, three
   consecutive failures withhold for review, and a pass restores. Runs are
   recorded in `verifyRuns`. Verified against production: 125 checked, 0 failing.
+- **M8 shipped, except alerting.** The pipeline is containerised and runs nightly
+  on Cloud Run Jobs at 03:00 Europe/London, triggered by Cloud Scheduler: ingest,
+  verify, publish to the data bucket. A run that publishes more than 20% fewer
+  records than the previous one exits non-zero so the job fails loudly. Alerting
+  on those failures still needs a Cloud Monitoring policy and a notification
+  channel.
 - **Outstanding for M3:** Google sign-in (needs an OAuth client in the console),
   organiser submissions and the claim flow, and a diff view in the admin.
 - **Extraction refinements:** a listing that runs several times a day is now one

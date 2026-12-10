@@ -7,6 +7,7 @@ import type { ExtractedRecord, SkippedRow } from "./extract/types";
 import { fetchDocument, type FetchedDocument } from "./fetch";
 import { geocodePostcode, type GeoResult } from "./geocode";
 import { idFromSourceRef, listingIdFor } from "./identity";
+import { isSignificantDrop } from "./anomaly";
 import { boroughFromDistrict, decidePublication } from "./publication";
 import { buildSchedule } from "../lib/schedule-build";
 import { getSource, SOURCES, type SourceConfig } from "./sources";
@@ -356,6 +357,12 @@ async function main(): Promise<void> {
     }
   }
 
+  const previousRun = (await store.listRuns(1))[0];
+  const anomalous = isSignificantDrop(
+    previousRun?.counts.published ?? 0,
+    published,
+  );
+
   const diff: RunDiff = {
     runId,
     sourceId: source.id,
@@ -417,10 +424,18 @@ async function main(): Promise<void> {
     console.log(`  skipped   ${skipped.reason}: ${skipped.detail}`);
   }
   console.log(`report      ${reportFile}`);
+
+  if (anomalous) {
+    console.error(
+      `anomaly: published count fell from ${previousRun?.counts.published} to ${published}`,
+    );
+    process.exitCode = 1;
+  }
 }
 
 main().catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);
 });
+
 
