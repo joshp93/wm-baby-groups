@@ -79,6 +79,7 @@ counts plus KML assertions. It is the fastest way to check a layout change.
 | `data/demo-listings.json` | Committed fixture: 36 fictional records |
 | `data/listings.json` | Published snapshot. Gitignored — may hold contact details |
 | `pipeline/` | Ingest: fetch, extract, geocode, gate, report |
+| `pipeline/verify.ts` | Re-checks published records against their source |
 | `pipeline/store/` | Persistence: merge, expiry, file and Firestore backends |
 | `pipeline/run.ts` | CLI that runs one source end to end |
 | `pipeline/extract/` | Per-source extractors (`birmingham.ts` is the reference) |

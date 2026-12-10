@@ -1,10 +1,16 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { RunDiff, Store, StoredListing } from "./types";
+import type {
+  RunDiff,
+  Store,
+  StoredListing,
+  VerificationSummary,
+} from "./types";
 
 interface FileData {
   listings: Record<string, StoredListing>;
   runs: RunDiff[];
+  verifications: VerificationSummary[];
 }
 
 /**
@@ -26,12 +32,18 @@ export class FileStore implements Store {
    * @returns Store contents, or an empty store when the file is missing.
    */
   private load(): FileData {
-    if (!existsSync(this.path)) return { listings: {}, runs: [] };
+    if (!existsSync(this.path)) {
+      return { listings: {}, runs: [], verifications: [] };
+    }
     try {
       const parsed = JSON.parse(readFileSync(this.path, "utf8")) as FileData;
-      return { listings: parsed.listings ?? {}, runs: parsed.runs ?? [] };
+      return {
+        listings: parsed.listings ?? {},
+        runs: parsed.runs ?? [],
+        verifications: parsed.verifications ?? [],
+      };
     } catch {
-      return { listings: {}, runs: [] };
+      return { listings: {}, runs: [], verifications: [] };
     }
   }
 
@@ -70,4 +82,15 @@ export class FileStore implements Store {
   async listRuns(limit: number): Promise<RunDiff[]> {
     return this.data.runs.slice(0, limit);
   }
+
+  async saveVerification(summary: VerificationSummary): Promise<void> {
+    this.data.verifications = [summary, ...this.data.verifications].slice(0, 50);
+    this.flush();
+  }
+
+  async listVerifications(limit: number): Promise<VerificationSummary[]> {
+    return this.data.verifications.slice(0, limit);
+  }
 }
+
+

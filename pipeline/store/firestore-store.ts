@@ -1,6 +1,11 @@
 import { getApps, initializeApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
-import type { RunDiff, Store, StoredListing } from "./types";
+import type {
+  RunDiff,
+  Store,
+  StoredListing,
+  VerificationSummary,
+} from "./types";
 
 /**
  * A Firestore-backed store.
@@ -22,6 +27,7 @@ export function createFirestoreStore(projectId: string): Store {
 
   const listings = db.collection("listings");
   const runs = db.collection("runs");
+  const verifications = db.collection("verifyRuns");
 
   return {
     async get(id: string): Promise<StoredListing | null> {
@@ -51,5 +57,20 @@ export function createFirestoreStore(projectId: string): Store {
       const snapshot = await runs.orderBy("generatedAt", "desc").limit(limit).get();
       return snapshot.docs.map((document) => document.data() as RunDiff);
     },
+
+    async saveVerification(summary: VerificationSummary): Promise<void> {
+      await verifications.doc(summary.runId).set(summary);
+    },
+
+    async listVerifications(limit: number): Promise<VerificationSummary[]> {
+      const snapshot = await verifications
+        .orderBy("generatedAt", "desc")
+        .limit(limit)
+        .get();
+      return snapshot.docs.map(
+        (document) => document.data() as VerificationSummary,
+      );
+    },
   };
 }
+

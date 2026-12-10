@@ -22,6 +22,8 @@ export interface StoredListing {
   lastRunId: string;
   /** Consecutive runs that failed to find this record. */
   missCount: number;
+  /** Consecutive failed verification runs. */
+  verifyFailures?: number;
   /** Fields a human has edited. These always win over the extractor. */
   overrides?: Partial<Listing>;
   review?: ReviewState;
@@ -48,6 +50,16 @@ export interface RunDiff {
   };
 }
 
+export interface VerificationSummary {
+  runId: string;
+  generatedAt: string;
+  checked: number;
+  verified: number;
+  flagged: number;
+  review: number;
+  skipped: number;
+}
+
 export interface Store {
   get(id: string): Promise<StoredListing | null>;
   listBySource(sourceId: string): Promise<StoredListing[]>;
@@ -55,4 +67,9 @@ export interface Store {
   put(record: StoredListing): Promise<void>;
   saveRun(diff: RunDiff): Promise<void>;
   listRuns(limit: number): Promise<RunDiff[]>;
+  saveVerification(summary: VerificationSummary): Promise<void>;
+  listVerifications(limit: number): Promise<VerificationSummary[]>;
 }
+
+
+

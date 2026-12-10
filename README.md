@@ -186,6 +186,23 @@ WM_AGENT_API_KEY=... WM_AGENT_MODEL=... npx tsx pipeline/run.ts \
   --source=birmingham-forward-steps --extractor=agent
 ```
 
+## Verification
+
+`npm run verify` re-checks every published record:
+
+- the source URL still responds (once per source, not per record)
+- the postcode still resolves, and the stored coordinates are within 500 m of it
+
+A pass refreshes `lastVerifiedAt` and clears any verification flags. A single
+failure only flags the record; **three consecutive failures** move it to
+`needs_review`, and a pass after that restores it. Every run writes a summary to
+`verifyRuns` for monitoring.
+
+```bash
+npx tsx pipeline/verify.ts --store=firestore --project=wm-baby-groups
+npx tsx pipeline/verify.ts --dry-run --store=firestore --project=wm-baby-groups
+```
+
 ## Stack and why
 
 | Choice | Reason |

@@ -12,11 +12,12 @@
     "typecheck": "tsc --noEmit",
     "visual": "node scripts/visual-check.mjs",
     "ingest": "tsx pipeline/run.ts",
-    "test": "tsx --test pipeline/pipeline.test.ts pipeline/schedule-text.test.ts pipeline/normalise.test.ts pipeline/robots.test.ts pipeline/tagging.test.ts pipeline/store/merge.test.ts lib/snapshot-format.test.ts",
+    "test": "tsx --test pipeline/pipeline.test.ts pipeline/schedule-text.test.ts pipeline/normalise.test.ts pipeline/robots.test.ts pipeline/tagging.test.ts pipeline/store/merge.test.ts pipeline/verify-logic.test.ts lib/snapshot-format.test.ts",
     "snapshot": "tsx pipeline/publish.ts",
     "emulators": "firebase emulators:start --only firestore --project demo-wm-baby-groups",
     "deploy": "npm run build && firebase deploy --only hosting,functions,firestore:rules,firestore:indexes",
-    "publish:data": "tsx pipeline/publish.ts --upload"
+    "publish:data": "tsx pipeline/publish.ts --upload",
+    "verify": "tsx pipeline/verify.ts"
   },
   "dependencies": {
     "@google-cloud/storage": "^9.0.0",

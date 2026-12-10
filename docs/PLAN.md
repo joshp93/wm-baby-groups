@@ -605,6 +605,11 @@ M1 and M2 together are the critical path; everything after is additive.
   --upload` writes it there with a 60-second cache. Refreshing the listings no
   longer needs a rebuild or a Hosting release — and it means a scheduled job can
   update data with only object-write permission.
+- **M4 shipped.** `pipeline/verify.ts` re-checks each published record: the
+  source URL still responds (deduplicated per source) and the postcode still
+  resolves within 500 m of the stored coordinates. One failure flags, three
+  consecutive failures withhold for review, and a pass restores. Runs are
+  recorded in `verifyRuns`. Verified against production: 125 checked, 0 failing.
 - **Outstanding for M3:** Google sign-in (needs an OAuth client in the console),
   organiser submissions and the claim flow, and a diff view in the admin.
 - **Extraction refinements:** a listing that runs several times a day is now one
