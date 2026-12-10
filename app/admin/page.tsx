@@ -28,12 +28,21 @@ interface StoredListing {
 
 interface Draft {
   title: string;
+  description: string;
   venueName: string;
   addressLines: string;
   postcode: string;
   days: string[];
   slots: Array<{ start: string; end: string }>;
   tags: string[];
+  priceLabel: string;
+  priceFree: boolean;
+  agesMin: string;
+  agesMax: string;
+  phone: string;
+  email: string;
+  website: string;
+  bookingUrl: string;
 }
 
 const DAYS: Array<[string, string]> = [
@@ -87,12 +96,21 @@ function toDraft(listing: Listing): Draft {
 
   return {
     title: listing.title,
+    description: listing.description,
     venueName: listing.venue.name,
     addressLines: listing.venue.addressLines.join("\n"),
     postcode: listing.venue.postcode,
     days,
     slots: slots.length > 0 ? slots : [{ start: "", end: "" }],
     tags: [...listing.tags],
+    priceLabel: listing.price.label,
+    priceFree: listing.price.isFree,
+    agesMin: listing.ages ? String(listing.ages.minMonths) : "",
+    agesMax: listing.ages ? String(listing.ages.maxMonths) : "",
+    phone: listing.contact?.phone ?? "",
+    email: listing.contact?.email ?? "",
+    website: listing.contact?.website ?? "",
+    bookingUrl: listing.bookingUrl ?? "",
   };
 }
 /**
@@ -113,11 +131,36 @@ function fromDraft(listing: Listing, draft: Draft): Listing {
         })
       : null;
 
+  const minMonths = draft.agesMin.trim() === "" ? null : Number(draft.agesMin);
+  const maxMonths = draft.agesMax.trim() === "" ? null : Number(draft.agesMax);
+  const ages =
+    minMonths !== null &&
+    maxMonths !== null &&
+    Number.isFinite(minMonths) &&
+    Number.isFinite(maxMonths) &&
+    minMonths <= maxMonths
+      ? { minMonths, maxMonths }
+      : null;
+
+  const contact = {
+    ...(draft.phone.trim() ? { phone: draft.phone.trim() } : {}),
+    ...(draft.email.trim() ? { email: draft.email.trim() } : {}),
+    ...(draft.website.trim() ? { website: draft.website.trim() } : {}),
+  };
+
   return {
     ...listing,
     title: draft.title.trim(),
+    description: draft.description,
     schedule,
     tags: draft.tags,
+    price: {
+      label: draft.priceLabel.trim() || "Not stated",
+      isFree: draft.priceFree,
+    },
+    ages,
+    bookingUrl: draft.bookingUrl.trim() || undefined,
+    contact: Object.keys(contact).length > 0 ? contact : undefined,
     venue: {
       ...listing.venue,
       name: draft.venueName.trim(),
@@ -145,6 +188,7 @@ export default function AdminPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [signInMessage, setSignInMessage] = useState<string | null>(null);
+  const [newTag, setNewTag] = useState("");
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -384,7 +428,8 @@ export default function AdminPage() {
         <div className="ml-auto flex items-center gap-3 text-xs text-stone-500">
           <Link href="/" className="underline">
             View site
-          </Link>\n          <span>{user.email}</span>
+          </Link>
+          <span>{user.email}</span>
           <button type="button" onClick={() => void signOut(auth)} className="underline">
             Sign out
           </button>
@@ -436,21 +481,77 @@ export default function AdminPage() {
             <p className="text-sm text-stone-500">Select a record to review.</p>
           ) : (
             <div className="max-w-3xl space-y-4">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500">
-                <span>id {selected.id}</span>
-                <span>·</span>
-                <span>{selected.listing.venue.borough}</span>
-                <span>·</span>
-                <span>last seen {selected.lastSeenAt.slice(0, 10)}</span>
-                <a
-                  href={selected.listing.sourceUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline"
-                >
-                  source
-                </a>
-              </div>
+              <dl className="grid grid-cols-2 gap-x-6 gap-y-2 rounded-lg bg-stone-50 p-3 text-xs text-stone-600">
+                <div>
+                  <dt className="font-semibold text-stone-500">Status</dt>
+                  <dd>
+                    {selected.listing.status}
+                    {selected.listing.flagged ? " · flagged" : ""}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-stone-500">Source</dt>
+                  <dd>
+                    <a
+                      href={selected.listing.sourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="underline"
+                    >
+                      {selected.listing.sourceName}
+                    </a>
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-stone-500">Record id</dt>
+                  <dd className="font-mono">{selected.id}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-stone-500">Borough</dt>
+                  <dd>{selected.listing.venue.borough}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-stone-500">First seen</dt>
+                  <dd>{selected.firstSeenAt.slice(0, 10)}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-stone-500">Last seen</dt>
+                  <dd>
+                    {selected.lastSeenAt.slice(0, 10)} · {selected.missCount} miss
+                    {selected.missCount === 1 ? "" : "es"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-stone-500">Last verified</dt>
+                  <dd>{selected.listing.lastVerifiedAt}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-stone-500">Review</dt>
+                  <dd>
+                    {selected.review
+                      ? `${selected.review.status}${selected.review.by ? ` by ${selected.review.by}` : ""}`
+                      : "pending"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-stone-500">
+                    Location precision
+                  </dt>
+                  <dd>{selected.listing.locationPrecision ?? "unknown"}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-stone-500">Kind</dt>
+                  <dd>{selected.listing.kind}</dd>
+                </div>
+                {selected.listing.flagReasons?.length ? (
+                  <div className="col-span-2">
+                    <dt className="font-semibold text-stone-500">Flags</dt>
+                    <dd className="text-amber-700">
+                      {selected.listing.flagReasons.join(", ")}
+                    </dd>
+                  </div>
+                ) : null}
+              </dl>
 
               <label className="block text-xs font-medium text-stone-600">
                 Title
@@ -492,6 +593,121 @@ export default function AdminPage() {
                     setDraft({ ...draft, addressLines: event.target.value })
                   }
                   rows={2}
+                  className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
+                />
+              </label>
+
+              <label className="block text-xs font-medium text-stone-600">
+                Description (verbatim from the source)
+                <textarea
+                  value={draft.description}
+                  onChange={(event) =>
+                    setDraft({ ...draft, description: event.target.value })
+                  }
+                  rows={3}
+                  className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
+                />
+              </label>
+
+              <div className="grid grid-cols-3 gap-3">
+                <label className="col-span-2 block text-xs font-medium text-stone-600">
+                  Price
+                  <input
+                    value={draft.priceLabel}
+                    onChange={(event) =>
+                      setDraft({ ...draft, priceLabel: event.target.value })
+                    }
+                    placeholder="£3 per child"
+                    className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
+                  />
+                </label>
+                <label className="mt-5 flex items-center gap-2 text-xs font-medium text-stone-600">
+                  <input
+                    type="checkbox"
+                    checked={draft.priceFree}
+                    onChange={(event) =>
+                      setDraft({ ...draft, priceFree: event.target.checked })
+                    }
+                  />
+                  Free
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-xs font-medium text-stone-600">
+                  Age from (months)
+                  <input
+                    type="number"
+                    min={0}
+                    max={300}
+                    value={draft.agesMin}
+                    onChange={(event) =>
+                      setDraft({ ...draft, agesMin: event.target.value })
+                    }
+                    className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
+                  />
+                </label>
+                <label className="block text-xs font-medium text-stone-600">
+                  Age to (months)
+                  <input
+                    type="number"
+                    min={0}
+                    max={300}
+                    value={draft.agesMax}
+                    onChange={(event) =>
+                      setDraft({ ...draft, agesMax: event.target.value })
+                    }
+                    className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
+                  />
+                </label>
+              </div>
+
+              <fieldset className="rounded-lg border border-stone-200 p-3">
+                <legend className="px-1 text-xs font-medium text-stone-600">
+                  Contact (only what the source prints)
+                </legend>
+                <div className="grid grid-cols-3 gap-3">
+                  <label className="block text-xs text-stone-600">
+                    Phone
+                    <input
+                      value={draft.phone}
+                      onChange={(event) =>
+                        setDraft({ ...draft, phone: event.target.value })
+                      }
+                      className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
+                    />
+                  </label>
+                  <label className="block text-xs text-stone-600">
+                    Email
+                    <input
+                      value={draft.email}
+                      onChange={(event) =>
+                        setDraft({ ...draft, email: event.target.value })
+                      }
+                      className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
+                    />
+                  </label>
+                  <label className="block text-xs text-stone-600">
+                    Website
+                    <input
+                      value={draft.website}
+                      onChange={(event) =>
+                        setDraft({ ...draft, website: event.target.value })
+                      }
+                      className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
+                    />
+                  </label>
+                </div>
+              </fieldset>
+
+              <label className="block text-xs font-medium text-stone-600">
+                Booking URL
+                <input
+                  value={draft.bookingUrl}
+                  onChange={(event) =>
+                    setDraft({ ...draft, bookingUrl: event.target.value })
+                  }
+                  placeholder="https://…"
                   className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
                 />
               </label>
@@ -603,6 +819,56 @@ export default function AdminPage() {
                     </label>
                   ))}
                 </div>
+
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  {draft.tags
+                    .filter((tag) => !(tag in TAGS))
+                    .map((tag) => (
+                      <span
+                        key={tag}
+                        className="flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800"
+                      >
+                        {tag}
+                        <button
+                          type="button"
+                          aria-label={`Remove ${tag}`}
+                          onClick={() =>
+                            setDraft({
+                              ...draft,
+                              tags: draft.tags.filter((value) => value !== tag),
+                            })
+                          }
+                          className="text-amber-700"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                </div>
+
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const tag = newTag.trim();
+                    if (!tag || draft.tags.includes(tag)) return;
+                    setDraft({ ...draft, tags: [...draft.tags, tag] });
+                    setNewTag("");
+                  }}
+                  className="mt-3 flex items-center gap-2"
+                >
+                  <input
+                    value={newTag}
+                    onChange={(event) => setNewTag(event.target.value)}
+                    placeholder="Add a tag outside the vocabulary"
+                    className="w-64 rounded border border-stone-200 px-2 py-1 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    className="text-[11px] font-semibold text-teal-700 underline"
+                  >
+                    Add tag
+                  </button>
+                </form>
               </fieldset>
 
               <div className="flex flex-wrap gap-2 pt-2">
@@ -659,6 +925,7 @@ export default function AdminPage() {
     </div>
   );
 }
+
 
 
 

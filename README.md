@@ -62,6 +62,11 @@ page (excluded in `robots.txt`) that talks to callable Cloud Functions in
   schema.
 - **Functions**: `whoami`, `queue`, `save`, `review` (approve / reject / reopen),
   `remove`.
+- **Every field is visible and editable.** The detail pane shows the record's
+  bookkeeping (status, source, id, first/last seen, miss count, review state,
+  location precision) alongside editable title, description, venue, address,
+  sessions, tags, price, ages, contact and booking link. Tags can be added from
+  the vocabulary or typed in by hand, and removed the same way.
 - **Edits become overrides**, so the next ingest cannot undo a reviewer's fix.
 - **Every mutation writes an `auditLog` entry** with the actor, the before and
   after values.
