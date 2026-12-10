@@ -5,7 +5,7 @@ import { toText } from "../html";
 import type { SourceConfig } from "../sources";
 import type { ExtractionResult, ExtractedRecord, SkippedRow } from "./types";
 
-const SERVICE_PATTERN = /href="(\/services\/\d+-[^"#?]+)"/g;
+const SERVICE_PATTERN = /href="([^"]*\/services\/\d+-[^"#?]+)"/g;
 const IMAGE_PATTERN = /(?:src|href)="([^"]*\/upload\/[^"]+\.(?:jpe?g|png))"/gi;
 const PAGINATION_PATTERN = /href="([^"]*\/services\/\?page=\d+)"/g;
 
@@ -21,7 +21,7 @@ const MAX_LISTING_PAGES = 5;
  */
 export function parseServiceLinks(html: string, origin: string): string[] {
   const paths = [...html.matchAll(SERVICE_PATTERN)].map((match) => match[1]);
-  return [...new Set(paths)].map((path) => new URL(path, origin).href);
+  return [...new Set(paths.map((path) => new URL(path, origin).href))];
 }
 
 /**
@@ -33,7 +33,7 @@ export function parseServiceLinks(html: string, origin: string): string[] {
  */
 export function parsePagination(html: string, origin: string): string[] {
   const paths = [...html.matchAll(PAGINATION_PATTERN)].map((match) => match[1]);
-  return [...new Set(paths)].map((path) => new URL(path, origin).href);
+  return [...new Set(paths.map((path) => new URL(path, origin).href))];
 }
 
 /**
@@ -63,6 +63,7 @@ export function parseFlyerImages(html: string, origin: string): string[] {
  */
 export async function extractImageFlyerSource(
   source: SourceConfig,
+  options: { maxPages?: number } = {},
 ): Promise<ExtractionResult> {
   if (!source.brief) throw new Error(`source ${source.id} has no brief`);
 
@@ -93,10 +94,11 @@ export async function extractImageFlyerSource(
     if (seenPages.size >= MAX_LISTING_PAGES) break;
   }
 
+  const maxPages = Math.min(options.maxPages ?? MAX_SERVICE_PAGES, MAX_SERVICE_PAGES);
   const records: ExtractedRecord[] = [];
   const skipped: SkippedRow[] = [];
 
-  for (const page of [...servicePages].slice(0, MAX_SERVICE_PAGES)) {
+  for (const page of [...servicePages].slice(0, maxPages)) {
     const service = await fetchDocument(page);
     const images = parseFlyerImages(service.body, origin);
 
@@ -128,3 +130,6 @@ export async function extractImageFlyerSource(
 
   return { records, skipped };
 }
+
+
+

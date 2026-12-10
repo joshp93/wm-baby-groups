@@ -112,8 +112,12 @@ fetch → extract → geocode → publication gate → store, and reports what c
 npx tsx pipeline/run.ts --source=birmingham-forward-steps
 npx tsx pipeline/run.ts --source=birmingham-forward-steps --fresh   # ignore cache
 npx tsx pipeline/run.ts --list                                      # registered sources
+npx tsx pipeline/run.ts --source=sandwell-family-hubs --pages=3     # image sources
 npm run snapshot                                                    # publish to the site
 ```
+
+`--limit=N` caps how many records are written; `--pages=N` caps how many service
+pages an image source visits before calling the model.
 
 Output lands in `data/generated/<sourceId>.json` (gitignored) plus a
 `.report.json` with counts and per-reason tallies. `npm run snapshot` merges

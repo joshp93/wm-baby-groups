@@ -23,6 +23,7 @@ interface CliOptions {
   fresh: boolean;
   limit: number | null;
   extractor: "default" | "deterministic" | "agent";
+  pages: number | null;
   store?: string;
   storeFile?: string;
   project?: string;
@@ -39,6 +40,7 @@ function parseArgs(argv: string[]): CliOptions {
     source: "birmingham-forward-steps",
     fresh: false,
     limit: null,
+    pages: null,
     extractor: "default",
   };
 
@@ -48,6 +50,8 @@ function parseArgs(argv: string[]): CliOptions {
       options.source = argument.slice("--source=".length);
     } else if (argument.startsWith("--limit=")) {
       options.limit = Number(argument.slice("--limit=".length));
+    } else if (argument.startsWith("--pages=")) {
+      options.pages = Number(argument.slice("--pages=".length));
     } else if (argument.startsWith("--extractor=")) {
       const value = argument.slice("--extractor=".length);
       if (value === "deterministic" || value === "agent") options.extractor = value;
@@ -104,7 +108,9 @@ async function extract(
     }
 
     if (source.type === "image-flyer") {
-      return extractImageFlyerSource(source);
+      return extractImageFlyerSource(source, {
+        ...(options.pages ? { maxPages: options.pages } : {}),
+      });
     }
 
     const brief = readFileSync(source.brief!, "utf8");
@@ -365,10 +371,11 @@ async function main(): Promise<void> {
   }
 
   const previousRun = (await store.listRuns(1))[0];
-  const anomalous = isSignificantDrop(
-    previousRun?.counts.published ?? 0,
-    published,
-  );
+  // Probe runs are deliberately partial, so a small count is expected.
+  const anomalous =
+    !options.limit &&
+    !options.pages &&
+    isSignificantDrop(previousRun?.counts.published ?? 0, published);
 
   const diff: RunDiff = {
     runId,
@@ -444,6 +451,7 @@ main().catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);
 });
+
 
 
 

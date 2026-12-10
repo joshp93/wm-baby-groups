@@ -8,11 +8,11 @@ import {
 
 const ORIGIN = "https://www.sandwellfamilyhubs.com";
 
-test("finds and dedupes service links", () => {
+test("finds and dedupes service links, absolute or relative", () => {
   const html = `
-    <a href="/services/18-baby-club/">Baby Club</a>
+    <a href="https://www.sandwellfamilyhubs.com/services/18-baby-club/">Baby Club</a>
     <a href="/services/18-baby-club/">Baby Club again</a>
-    <a href="/services/184-baby-massage/">Baby Massage</a>
+    <a href="https://www.sandwellfamilyhubs.com/services/184-baby-massage/">Baby Massage</a>
     <a href="/services/?page=2">Next</a>
   `;
 
@@ -22,8 +22,11 @@ test("finds and dedupes service links", () => {
   ]);
 });
 
-test("finds pagination links", () => {
-  const html = `<a href="/services/?page=2">2</a><a href="/services/?page=1">1</a>`;
+test("finds pagination links, absolute or relative", () => {
+  const html = `
+    <a href="https://www.sandwellfamilyhubs.com/services/?page=2">2</a>
+    <a href="/services/?page=1">1</a>
+  `;
   assert.deepEqual(parsePagination(html, ORIGIN), [
     `${ORIGIN}/services/?page=2`,
     `${ORIGIN}/services/?page=1`,
