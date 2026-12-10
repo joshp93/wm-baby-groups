@@ -2,7 +2,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ListingSchema, type Borough, type Listing } from "../lib/schema";
 import { agentConfigFromEnv, extractWithAgent } from "./agent";
+import { loadEnvFile } from "./env";
 import { extractBirminghamForwardSteps } from "./extract/birmingham";
+import { extractImageFlyerSource } from "./extract/image-flyer";
 import type { ExtractedRecord, SkippedRow } from "./extract/types";
 import { fetchDocument, type FetchedDocument } from "./fetch";
 import { geocodePostcode, type GeoResult } from "./geocode";
@@ -99,6 +101,10 @@ async function extract(
       throw new Error(
         `source ${source.id} needs the agent extractor: set WM_AGENT_API_KEY and WM_AGENT_MODEL`,
       );
+    }
+
+    if (source.type === "image-flyer") {
+      return extractImageFlyerSource(source);
     }
 
     const brief = readFileSync(source.brief!, "utf8");
@@ -233,6 +239,7 @@ function buildListing(
  * the store, then reports what changed since the previous run.
  */
 async function main(): Promise<void> {
+  loadEnvFile();
   const options = parseArgs(process.argv.slice(2));
   const source = getSource(options.source);
 
@@ -437,5 +444,6 @@ main().catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);
 });
+
 
 

@@ -45,6 +45,12 @@ export interface AgentConfig {
 }
 
 const MAX_DOCUMENT_CHARS = 60_000;
+const MAX_IMAGES = 4;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+export type UserContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
 
 /**
  * Reads the agent configuration from the environment.
@@ -65,21 +71,69 @@ export function agentConfigFromEnv(): AgentConfig | null {
   };
 }
 
+/**
+ * Builds the user message content. A plain string when there are no images,
+ * otherwise the OpenAI-style array of text and image parts.
+ *
+ * @param prompt Text instructions and document body.
+ * @param imageDataUrls Images as data URLs.
+ * @returns Message content for the chat request.
+ */
+export function buildUserContent(
+  prompt: string,
+  imageDataUrls: string[],
+): string | UserContentPart[] {
+  if (imageDataUrls.length === 0) return prompt;
+
+  return [
+    { type: "text", text: prompt },
+    ...imageDataUrls.map(
+      (url) => ({ type: "image_url", image_url: { url } }) as UserContentPart,
+    ),
+  ];
+}
+
+/**
+ * Downloads an image and encodes it as a data URL.
+ *
+ * @param url Absolute image URL.
+ * @returns `data:<type>;base64,<payload>`.
+ * @throws When the image is missing or too large.
+ */
+async function toDataUrl(url: string): Promise<string> {
+  const response = await fetch(url, {
+    signal: AbortSignal.timeout(30_000),
+    headers: { "user-agent": "wm-baby-groups/0.1" },
+  });
+  if (!response.ok) throw new Error(`image fetch failed: ${response.status} ${url}`);
+
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.byteLength > MAX_IMAGE_BYTES) {
+    throw new Error(`image too large (${bytes.byteLength} bytes): ${url}`);
+  }
+
+  const type = response.headers.get("content-type") ?? "image/jpeg";
+  return `data:${type.split(";")[0]};base64,${bytes.toString("base64")}`;
+}
+
 export interface AgentExtractionInput {
   source: SourceConfig;
   brief: string;
   document: string;
+  /** Images to send with the document, e.g. a timetable flyer. */
+  images?: string[];
   config?: AgentConfig;
 }
 
 /**
- * Runs a source brief against one document and returns validated records.
+ * Runs a source brief against one document, with optional images, and returns
+ * validated records.
  *
  * The agent is given a single document and a schema; it never decides what to
  * fetch next. Anything it returns is re-validated here, so a malformed response
  * fails loudly rather than corrupting the dataset.
  *
- * @param input Source, brief text, document body and optional config.
+ * @param input Source, brief text, document body, image URLs and optional config.
  * @returns Records in the pipeline's shape.
  * @throws When the agent is not configured or returns unusable output.
  */
@@ -87,11 +141,12 @@ export async function extractWithAgent({
   source,
   brief,
   document,
+  images = [],
   config = agentConfigFromEnv() ?? undefined,
 }: AgentExtractionInput): Promise<ExtractionResult> {
   if (!config) {
     throw new Error(
-      "agent extraction is not configured: set WM_AGENT_API_KEY, WM_AGENT_MODEL and optionally WM_AGENT_BASE_URL",
+      "agent extraction is not configured: set WM_AGENT_API_KEY, WM_AGENT_MODEL and optionally WM_AGENT_BASE_URL (see .env.example)",
     );
   }
 
@@ -100,34 +155,37 @@ export async function extractWithAgent({
       ? document.slice(0, MAX_DOCUMENT_CHARS)
       : document;
 
+  const dataUrls: string[] = [];
+  for (const image of images.slice(0, MAX_IMAGES)) {
+    dataUrls.push(await toDataUrl(image));
+  }
+
+  const prompt =
+    `Source: ${source.name}\nURL: ${source.url}\n\n` +
+    `Return JSON of the form {"records": [...]}.\n\n` +
+    trimmed;
+
   const response = await fetch(`${config.baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       authorization: `Bearer ${config.apiKey}`,
     },
-    signal: AbortSignal.timeout(180_000),
+    signal: AbortSignal.timeout(300_000),
     body: JSON.stringify({
       model: config.model,
       temperature: 0,
       response_format: { type: "json_object" },
       messages: [
         { role: "system", content: brief },
-        {
-          role: "user",
-          content:
-            `Source: ${source.name}\nURL: ${source.url}\n\n` +
-            `Return JSON of the form {"records": [...]}.\n\n` +
-            trimmed,
-        },
+        { role: "user", content: buildUserContent(prompt, dataUrls) },
       ],
     }),
   });
 
   if (!response.ok) {
-    throw new Error(
-      `agent request failed: ${response.status} ${await response.text()}`,
-    );
+    const body = (await response.text()).slice(0, 500);
+    throw new Error(`agent request failed: ${response.status} ${body}`);
   }
 
   const payload = (await response.json()) as {

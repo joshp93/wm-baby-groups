@@ -41,7 +41,7 @@ export const SOURCES: Record<string, SourceConfig> = {
     extractor: "agent",
     borough: "Sandwell",
     brief: "briefs/sandwell-family-hubs.md",
-    enabled: false,
+    enabled: true,
     notes:
       "Schedules only exist as JPEG flyers linked from each service page. Needs a vision model.",
   },
@@ -56,3 +56,4 @@ export const SOURCES: Record<string, SourceConfig> = {
 export function getSource(id: string): SourceConfig | undefined {
   return SOURCES[id];
 }
+
