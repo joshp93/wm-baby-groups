@@ -600,6 +600,11 @@ M1 and M2 together are the critical path; everything after is additive.
   retained rather than deleted. Verified end to end against production with a
   throwaway admin: queue → no-op save → approve → reopen, then the test user and
   its audit entries were removed.
+- **Data decoupled from the build.** The site is now a static shell that fetches
+  `listings.json` at runtime from `gs://wm-baby-groups-data`; `pipeline/publish.ts
+  --upload` writes it there with a 60-second cache. Refreshing the listings no
+  longer needs a rebuild or a Hosting release — and it means a scheduled job can
+  update data with only object-write permission.
 - **Outstanding for M3:** Google sign-in (needs an OAuth client in the console),
   organiser submissions and the claim flow, and a diff view in the admin.
 - **Extraction refinements:** a listing that runs several times a day is now one

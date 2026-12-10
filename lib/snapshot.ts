@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ListingSchema, type Listing } from "./schema";
+import type { Listing } from "./schema";
+import { parseSnapshot } from "./snapshot-format";
 
 /** Written by `npm run snapshot`. Ignored by git: it can hold contact details. */
 const GENERATED_PATH = "data/listings.json";
@@ -9,11 +10,10 @@ const GENERATED_PATH = "data/listings.json";
 const FIXTURE_PATH = "data/demo-listings.json";
 
 /**
- * Loads the listings the site should render.
+ * Loads the listings from disk, for builds and the KML script.
  *
- * Prefers the generated snapshot and falls back to the committed fixture, so a
- * fresh clone builds without running the pipeline. Server-side only: called
- * from the page at build time and from the KML route at request time.
+ * The website itself no longer calls this: it fetches the published snapshot at
+ * runtime so data can change without a rebuild.
  *
  * @returns Validated listings.
  * @throws When neither file exists or the JSON does not match the schema.
@@ -23,12 +23,11 @@ export function loadListings(): Listing[] {
     ? GENERATED_PATH
     : FIXTURE_PATH;
 
-  const raw = readFileSync(join(process.cwd(), relative), "utf8");
-  return ListingSchema.array().parse(JSON.parse(raw));
+  return parseSnapshot(JSON.parse(readFileSync(join(process.cwd(), relative), "utf8")));
 }
 
 /**
- * Reports which file the site will render from.
+ * Reports which file the local build will read from.
  *
  * @returns The relative path of the active snapshot.
  */

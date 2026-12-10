@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { buildFeatures } from "@/lib/geojson";
 import {
   countByStatus,
@@ -10,6 +10,7 @@ import {
   WINDOW_DAYS,
 } from "@/lib/listings";
 import { buildOccurrences } from "@/lib/schedule";
+import { parseSnapshot, snapshotUrl } from "@/lib/snapshot-format";
 import type { Filters, Listing } from "@/lib/types";
 import { useMounted } from "@/lib/use-mounted";
 import { FilterBar } from "./filter-bar";
@@ -32,18 +33,45 @@ const EMPTY_FILTERS: Filters = {
  * @param props The validated listings to render.
  * @returns The interactive map application.
  */
-export function MapApp({ listings }: { listings: Listing[] }) {
+export function MapApp() {
   const mounted = useMounted();
   const today = useMemo(() => (mounted ? new Date() : null), [mounted]);
+  const [listings, setListings] = useState<Listing[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    fetch(snapshotUrl(), { cache: "no-cache" })
+      .then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json() as Promise<unknown>;
+      })
+      .then((payload) => {
+        if (!cancelled) setListings(parseSnapshot(payload));
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setLoadError(
+            error instanceof Error ? error.message : "could not load listings",
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
 
-  const statusCounts = useMemo(() => countByStatus(listings), [listings]);
-
+  const all = useMemo(() => listings ?? [], [listings]);
+  const statusCounts = useMemo(() => countByStatus(all), [all]);
   const published = useMemo(
-    () => listings.filter((listing) => listing.status === "published"),
-    [listings],
+    () => all.filter((listing) => listing.status === "published"),
+    [all],
   );
 
   const occurrences = useMemo(
@@ -64,7 +92,7 @@ export function MapApp({ listings }: { listings: Listing[] }) {
   const features = useMemo(() => buildFeatures(visible, undated), [visible, undated]);
 
   const selectedListing = selectedId
-    ? (listings.find((listing) => listing.id === selectedId) ?? null)
+    ? (all.find((listing) => listing.id === selectedId) ?? null)
     : null;
 
   const selectedSessions = useMemo(
@@ -90,7 +118,26 @@ export function MapApp({ listings }: { listings: Listing[] }) {
     setFilters(EMPTY_FILTERS);
   }, []);
 
-  const results = (
+  const results = loadError ? (
+    <div className="px-6 py-10 text-center">
+      <p className="text-sm font-medium text-red-700">Couldn&apos;t load listings</p>
+      <p className="mt-1 text-xs text-stone-500">{loadError}</p>
+      <button
+        type="button"
+        onClick={() => {
+          setLoadError(null);
+          setReloadKey((key) => key + 1);
+        }}
+        className="mt-3 text-xs font-semibold text-teal-700 underline"
+      >
+        Try again
+      </button>
+    </div>
+  ) : listings === null ? (
+    <p className="px-6 py-10 text-center text-sm text-stone-500">
+      Loading listings…
+    </p>
+  ) : (
     <ListingList
       summaries={summaries}
       undated={undated}
@@ -186,5 +233,8 @@ export function MapApp({ listings }: { listings: Listing[] }) {
     </div>
   );
 }
+
+
+
 
 

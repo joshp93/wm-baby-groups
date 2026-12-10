@@ -74,7 +74,8 @@ counts plus KML assertions. It is the fastest way to check a layout change.
 | `lib/tags.ts` | Controlled tag vocabulary and pin colours |
 | `lib/use-mounted.ts` | Keeps date-dependent UI out of prerendered HTML |
 | `lib/schema.ts` | **The published record contract** (zod). Types derive from it |
-| `lib/snapshot.ts` | Loads the snapshot at build, falling back to the fixture |
+| `lib/snapshot.ts` | Loads the snapshot from disk at build time (KML, previews) |
+| `lib/snapshot-format.ts` | Validates the published payload; builds the data URLs |
 | `data/demo-listings.json` | Committed fixture: 36 fictional records |
 | `data/listings.json` | Published snapshot. Gitignored — may hold contact details |
 | `pipeline/` | Ingest: fetch, extract, geocode, gate, report |

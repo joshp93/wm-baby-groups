@@ -1,5 +1,5 @@
 import { MapApp } from "@/components/map-app";
-import { loadListings } from "@/lib/snapshot";
+import { kmlUrl } from "@/lib/snapshot-format";
 
 /**
  * Page shell: a fixed header above the full-height map application.
@@ -7,8 +7,6 @@ import { loadListings } from "@/lib/snapshot";
  * @returns The home page.
  */
 export default function Home() {
-  const listings = loadListings();
-
   return (
     <div className="flex h-dvh flex-col overflow-hidden">
       <header className="z-40 flex items-center gap-3 border-b border-stone-200 bg-white/95 px-3 py-2.5 backdrop-blur sm:px-4">
@@ -47,7 +45,7 @@ export default function Home() {
 
         <nav className="ml-auto flex shrink-0 items-center gap-2">
           <a
-            href="/listings.kml"
+            href={kmlUrl()}
             download="west-midlands-baby-groups.kml"
             className="flex items-center gap-1.5 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800"
           >
@@ -68,9 +66,10 @@ export default function Home() {
       </header>
 
       <main className="min-h-0 flex-1">
-        <MapApp listings={listings} />
+        <MapApp />
       </main>
     </div>
   );
 }
+
 

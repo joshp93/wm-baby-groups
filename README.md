@@ -39,8 +39,20 @@ npm run build && npm start   # exports to out/ and serves it
 Deployed at <https://wm-baby-groups.web.app>.
 
 ```bash
-npm run deploy   # snapshot → build → hosting + firestore rules
+npm run deploy        # build + hosting + functions + rules
+npm run publish:data  # publish the snapshot + KML to the data bucket
 ```
+
+The site is a static shell that **fetches its data at runtime** from
+`gs://wm-baby-groups-data` (public read, CORS for the site origin). Publishing
+new listings is therefore an object upload, not a rebuild:
+
+```bash
+npx tsx pipeline/publish.ts --upload --store=firestore --project=wm-baby-groups
+```
+
+`npm run snapshot` writes the same files locally without uploading, which is what
+`npm run dev` and previews read.
 
 The project is `wm-baby-groups` (see `.firebaserc`). Firestore lives in
 `europe-west2`, and `firestore.rules` denies all client access — the site reads a
@@ -82,8 +94,9 @@ Useful scripts:
 | `npm run lint` | ESLint |
 | `npm test` | Pipeline unit tests (node:test via tsx) |
 | `npm run ingest` | Runs a source through the pipeline (see below) |
-| `npm run snapshot` | Writes the site's snapshot and `public/listings.kml` |
-| `npm run deploy` | Snapshot, build, deploy hosting and Firestore rules |
+| `npm run snapshot` | Writes the snapshot locally (no upload) |
+| `npm run publish:data` | Writes and uploads the snapshot + KML to the data bucket |
+| `npm run deploy` | Build and deploy hosting, functions and rules |
 | `npm run emulators` | Firestore emulator on :8080 |
 | `npm run visual` | Playwright screenshots of desktop/mobile into `TEMP/opencode/wm-shots` |
 

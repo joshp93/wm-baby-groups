@@ -12,12 +12,14 @@
     "typecheck": "tsc --noEmit",
     "visual": "node scripts/visual-check.mjs",
     "ingest": "tsx pipeline/run.ts",
-    "test": "tsx --test pipeline/pipeline.test.ts pipeline/schedule-text.test.ts pipeline/normalise.test.ts pipeline/robots.test.ts pipeline/tagging.test.ts pipeline/store/merge.test.ts",
+    "test": "tsx --test pipeline/pipeline.test.ts pipeline/schedule-text.test.ts pipeline/normalise.test.ts pipeline/robots.test.ts pipeline/tagging.test.ts pipeline/store/merge.test.ts lib/snapshot-format.test.ts",
     "snapshot": "tsx pipeline/publish.ts",
     "emulators": "firebase emulators:start --only firestore --project demo-wm-baby-groups",
-    "deploy": "npm run snapshot && npm run build && firebase deploy --only hosting,functions,firestore:rules,firestore:indexes"
+    "deploy": "npm run build && firebase deploy --only hosting,functions,firestore:rules,firestore:indexes",
+    "publish:data": "tsx pipeline/publish.ts --upload"
   },
   "dependencies": {
+    "@google-cloud/storage": "^9.0.0",
     "firebase": "^13.4.0",
     "firebase-admin": "^14.6.0",
     "maplibre-gl": "^6.21.0",
