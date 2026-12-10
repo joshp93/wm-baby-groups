@@ -1,20 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { boroughFromDistrict, decidePublication, isInsideRegion } from "./publication";
 import { extractTables } from "./html";
 import { listingIdFor } from "./identity";
+import { boroughFromDistrict, decidePublication, isInsideRegion } from "./publication";
 
 const GOOD_GEO = { lat: 52.4862, lng: -1.8904 };
 
+const BASE = {
+  hasSchedule: true,
+  hasContact: true,
+  geo: GOOD_GEO,
+  availability: "public" as const,
+  schemaValid: true,
+  locationPrecision: "address" as const,
+  hasAgeRange: true,
+};
+
 test("publishes a clean record without flags", () => {
-  const decision = decidePublication({
-    hasSchedule: true,
-    geo: GOOD_GEO,
-    availability: "public",
-    schemaValid: true,
-    locationPrecision: "address",
-    hasAgeRange: true,
-  });
+  const decision = decidePublication({ ...BASE });
 
   assert.equal(decision.status, "published");
   assert.equal(decision.flagged, false);
@@ -22,14 +25,7 @@ test("publishes a clean record without flags", () => {
 });
 
 test("publishes a postcode-only record but flags it", () => {
-  const decision = decidePublication({
-    hasSchedule: true,
-    geo: GOOD_GEO,
-    availability: "public",
-    schemaValid: true,
-    locationPrecision: "postcode",
-    hasAgeRange: true,
-  });
+  const decision = decidePublication({ ...BASE, locationPrecision: "postcode" });
 
   assert.equal(decision.status, "published");
   assert.equal(decision.flagged, true);
@@ -37,41 +33,37 @@ test("publishes a postcode-only record but flags it", () => {
 });
 
 test("flags a missing age range", () => {
-  const decision = decidePublication({
-    hasSchedule: true,
-    geo: GOOD_GEO,
-    availability: "public",
-    schemaValid: true,
-    locationPrecision: "address",
-    hasAgeRange: false,
-  });
+  const decision = decidePublication({ ...BASE, hasAgeRange: false });
 
   assert.equal(decision.status, "published");
   assert.deepEqual(decision.flagReasons, ["no age range in source"]);
 });
 
-test("blocks a record with no usable schedule", () => {
+test("publishes an undated listing when a contact is printed", () => {
+  const decision = decidePublication({ ...BASE, hasSchedule: false });
+
+  assert.equal(decision.status, "published");
+  assert.equal(decision.flagged, true);
+  assert.deepEqual(decision.flagReasons, ["no date or time in source"]);
+});
+
+test("holds an undated listing with no contact for review", () => {
   const decision = decidePublication({
+    ...BASE,
     hasSchedule: false,
-    geo: GOOD_GEO,
-    availability: "public",
-    schemaValid: true,
-    locationPrecision: "address",
-    hasAgeRange: true,
+    hasContact: false,
   });
 
   assert.equal(decision.status, "needs_review");
-  assert.deepEqual(decision.reviewReasons, ["no usable schedule"]);
+  assert.deepEqual(decision.reviewReasons, [
+    "no date or time, and no contact details",
+  ]);
 });
 
 test("blocks a record outside the region", () => {
   const decision = decidePublication({
-    hasSchedule: true,
+    ...BASE,
     geo: { lat: 53.4808, lng: -2.2426 },
-    availability: "public",
-    schemaValid: true,
-    locationPrecision: "address",
-    hasAgeRange: true,
   });
 
   assert.equal(decision.status, "needs_review");
@@ -79,14 +71,7 @@ test("blocks a record outside the region", () => {
 });
 
 test("blocks when public availability is in doubt", () => {
-  const decision = decidePublication({
-    hasSchedule: true,
-    geo: GOOD_GEO,
-    availability: "doubt",
-    schemaValid: true,
-    locationPrecision: "address",
-    hasAgeRange: true,
-  });
+  const decision = decidePublication({ ...BASE, availability: "doubt" });
 
   assert.equal(decision.status, "needs_review");
   assert.ok(decision.reviewReasons.includes("public availability in doubt"));
@@ -94,12 +79,7 @@ test("blocks when public availability is in doubt", () => {
 
 test("carries extractor doubts through as blocking reasons", () => {
   const decision = decidePublication({
-    hasSchedule: true,
-    geo: GOOD_GEO,
-    availability: "public",
-    schemaValid: true,
-    locationPrecision: "address",
-    hasAgeRange: true,
+    ...BASE,
     extractorReview: ["schedule pairing unclear"],
   });
 

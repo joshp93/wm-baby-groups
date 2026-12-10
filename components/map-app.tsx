@@ -5,6 +5,7 @@ import { buildFeatures } from "@/lib/geojson";
 import {
   countByStatus,
   filterOccurrences,
+  filterUndated,
   summariseListings,
   WINDOW_DAYS,
 } from "@/lib/listings";
@@ -56,7 +57,11 @@ export function MapApp({ listings }: { listings: Listing[] }) {
   );
 
   const summaries = useMemo(() => summariseListings(visible), [visible]);
-  const features = useMemo(() => buildFeatures(visible), [visible]);
+  const undated = useMemo(
+    () => (today ? filterUndated(published, filters) : []),
+    [published, filters, today],
+  );
+  const features = useMemo(() => buildFeatures(visible, undated), [visible, undated]);
 
   const selectedListing = selectedId
     ? (listings.find((listing) => listing.id === selectedId) ?? null)
@@ -88,6 +93,7 @@ export function MapApp({ listings }: { listings: Listing[] }) {
   const results = (
     <ListingList
       summaries={summaries}
+      undated={undated}
       today={today}
       selectedId={selectedId}
       onSelect={handleSelect}
@@ -99,7 +105,7 @@ export function MapApp({ listings }: { listings: Listing[] }) {
       <aside className="hidden w-[400px] shrink-0 flex-col border-r border-stone-200 bg-white lg:flex xl:w-[440px]">
         <FilterBar
           filters={filters}
-          resultCount={summaries.length}
+          resultCount={summaries.length + undated.length}
           onChange={handleFilterChange}
           onReset={handleReset}
         />
@@ -154,7 +160,7 @@ export function MapApp({ listings }: { listings: Listing[] }) {
                 <span className="flex items-center gap-2">
                   <span className="h-1 w-8 rounded-full bg-stone-300" />
                   <span className="text-sm font-semibold text-stone-900">
-                    {summaries.length} {summaries.length === 1 ? "listing" : "listings"}
+                    {summaries.length + undated.length} {summaries.length + undated.length === 1 ? "listing" : "listings"}
                   </span>
                 </span>
                 <span className="text-xs font-medium text-teal-700">
@@ -166,7 +172,7 @@ export function MapApp({ listings }: { listings: Listing[] }) {
                 <div className="max-h-[52dvh] overflow-y-auto border-t border-stone-200">
                   <FilterBar
                     filters={filters}
-                    resultCount={summaries.length}
+                    resultCount={summaries.length + undated.length}
                     onChange={handleFilterChange}
                     onReset={handleReset}
                   />
@@ -180,4 +186,5 @@ export function MapApp({ listings }: { listings: Listing[] }) {
     </div>
   );
 }
+
 

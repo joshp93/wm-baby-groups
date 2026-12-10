@@ -1,7 +1,12 @@
 import { RRule } from "rrule";
 import type { Listing, Occurrence, Schedule } from "./types";
 
-const MAX_OCCURRENCES_PER_LISTING = 40;
+const MAX_SESSIONS_PER_LISTING = 60;
+
+export interface ExpandedSession {
+  start: Date;
+  end: Date;
+}
 
 /**
  * Interprets a stored wall-clock time as UTC so the clock face never shifts.
@@ -31,22 +36,82 @@ function toIcsTimestamp(date: Date): string {
 }
 
 /**
+ * Converts `HH:MM` to minutes from midnight.
+ *
+ * @param value 24-hour time.
+ * @returns Minutes from midnight, or null when malformed.
+ */
+function minutesOf(value: string): number | null {
+  const match = /^(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return null;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+/**
+ * Returns the times a schedule runs on each of its days.
+ *
+ * A listing that runs twice a day stores both slots; older records store one
+ * time in `dtstart`/`durationMins`.
+ *
+ * @param schedule Stored schedule.
+ * @param start Wall-clock date parsed from `dtstart`.
+ * @returns Start and end times for the day.
+ */
+function timesOf(
+  schedule: Schedule,
+  start: Date,
+): Array<{ start: string; end: string }> {
+  if (schedule.slots?.length) return schedule.slots;
+
+  const startMinutes = start.getUTCHours() * 60 + start.getUTCMinutes();
+  const endMinutes = startMinutes + schedule.durationMins;
+  const format = (minutes: number) =>
+    `${String(Math.floor(minutes / 60) % 24).padStart(2, "0")}:${String(
+      minutes % 60,
+    ).padStart(2, "0")}`;
+
+  return [{ start: format(startMinutes), end: format(endMinutes) }];
+}
+
+/**
  * Expands a schedule into the individual sessions falling inside a window.
  *
  * @param schedule The stored recurrence rule.
  * @param windowStart First instant to include.
  * @param windowEnd Exclusive end of the window.
- * @returns Start times, in ascending order.
+ * @returns Sessions in ascending order.
  */
 export function expandSchedule(
   schedule: Schedule,
   windowStart: Date,
   windowEnd: Date,
-): Date[] {
+): ExpandedSession[] {
   const start = toWallClockDate(schedule.dtstart);
+  const slots = timesOf(schedule, start);
+
+  const build = (day: Date): ExpandedSession[] =>
+    slots.flatMap((slot) => {
+      const slotStart = new Date(day.getTime());
+      const startMinutes = minutesOf(slot.start);
+      const endMinutes = minutesOf(slot.end);
+      if (startMinutes === null || endMinutes === null) return [];
+
+      slotStart.setUTCHours(
+        Math.floor(startMinutes / 60),
+        startMinutes % 60,
+        0,
+        0,
+      );
+
+      const slotEnd = new Date(slotStart.getTime());
+      slotEnd.setUTCHours(Math.floor(endMinutes / 60), endMinutes % 60, 0, 0);
+      if (slotEnd <= slotStart) slotEnd.setTime(slotEnd.getTime() + 86_400_000);
+
+      return [{ start: slotStart, end: slotEnd }];
+    });
 
   if (schedule.kind === "oneoff") {
-    return start >= windowStart && start < windowEnd ? [start] : [];
+    return start >= windowStart && start < windowEnd ? build(start) : [];
   }
 
   if (!schedule.rrule) return [];
@@ -55,17 +120,15 @@ export function expandSchedule(
     `DTSTART:${toIcsTimestamp(start)}\nRRULE:${schedule.rrule}`,
   );
 
-  return rule
+  const days = rule
     .between(windowStart, windowEnd, true)
-    .slice(0, MAX_OCCURRENCES_PER_LISTING);
-}
+    .slice(0, MAX_SESSIONS_PER_LISTING);
 
-const clockFormatter = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "UTC",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
+  return days
+    .flatMap(build)
+    .filter((session) => session.start >= windowStart && session.start < windowEnd)
+    .slice(0, MAX_SESSIONS_PER_LISTING);
+}
 
 const longDateFormatter = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
@@ -89,12 +152,13 @@ const RRULE_DAYS: Record<string, string> = {
  * Describes a schedule in plain English for the map panel and KML export.
  *
  * @param schedule The stored recurrence rule.
- * @returns Text such as `Every Wednesday, 10:00–10:45`.
+ * @returns Text such as `Every Wednesday, 10:00–12:00 and 13:00–14:30`.
  */
 export function describeSchedule(schedule: Schedule): string {
   const start = toWallClockDate(schedule.dtstart);
-  const end = new Date(start.getTime() + schedule.durationMins * 60_000);
-  const times = `${clockFormatter.format(start)}–${clockFormatter.format(end)}`;
+  const times = timesOf(schedule, start)
+    .map((slot) => `${slot.start}–${slot.end}`)
+    .join(" and ");
 
   if (schedule.kind === "oneoff") {
     return `${longDateFormatter.format(start)}, ${times}`;
@@ -137,11 +201,11 @@ export function buildOccurrences(
 
   for (const listing of listings) {
     if (!listing.schedule) continue;
-    for (const start of expandSchedule(listing.schedule, windowStart, windowEnd)) {
+    for (const session of expandSchedule(listing.schedule, windowStart, windowEnd)) {
       occurrences.push({
         listing,
-        start,
-        end: new Date(start.getTime() + listing.schedule.durationMins * 60_000),
+        start: session.start,
+        end: session.end,
       });
     }
   }
@@ -152,3 +216,4 @@ export function buildOccurrences(
       a.listing.title.localeCompare(b.listing.title),
   );
 }
+

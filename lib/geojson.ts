@@ -1,5 +1,5 @@
 import type { FeatureCollection, Point } from "geojson";
-import type { Occurrence } from "./types";
+import type { Listing, Occurrence } from "./types";
 import { pinColourFor } from "./tags";
 
 export interface ListingFeatureProperties {
@@ -9,30 +9,35 @@ export interface ListingFeatureProperties {
   colour: string;
   /** Sessions for this listing inside the active window. */
   sessions: number;
-  /** Start of the next session, as epoch milliseconds. */
-  nextStart: number;
+  /** Start of the next session in epoch milliseconds; null when undated. */
+  nextStart: number | null;
 }
 
 /**
  * Collapses sessions into one map pin per listing, so a weekly group is a
  * single marker with a session count rather than fourteen stacked pins.
  *
+ * Listings with no date or time still get a pin, because the venue is known and
+ * the detail card explains that times are unconfirmed.
+ *
  * @param occurrences Sessions inside the active window.
+ * @param undated Published listings without a schedule.
  * @returns GeoJSON points keyed by listing id.
  */
 export function buildFeatures(
   occurrences: Occurrence[],
+  undated: Listing[] = [],
 ): FeatureCollection<Point, ListingFeatureProperties> {
   const byListing = new Map<
     string,
-    { listing: Occurrence["listing"]; sessions: number; nextStart: number }
+    { listing: Listing; sessions: number; nextStart: number | null }
   >();
 
   for (const { listing, start } of occurrences) {
     const existing = byListing.get(listing.id);
     if (existing) {
       existing.sessions += 1;
-      existing.nextStart = Math.min(existing.nextStart, start.getTime());
+      existing.nextStart = Math.min(existing.nextStart ?? Infinity, start.getTime());
       continue;
     }
     byListing.set(listing.id, {
@@ -40,6 +45,11 @@ export function buildFeatures(
       sessions: 1,
       nextStart: start.getTime(),
     });
+  }
+
+  for (const listing of undated) {
+    if (byListing.has(listing.id)) continue;
+    byListing.set(listing.id, { listing, sessions: 0, nextStart: null });
   }
 
   return {

@@ -1,8 +1,7 @@
 export interface ExtractedSchedule {
   days: string[];
-  /** `HH:MM`, 24-hour. */
-  start: string;
-  end: string;
+  /** One entry per session in the day. */
+  slots: Array<{ start: string; end: string }>;
 }
 
 /**

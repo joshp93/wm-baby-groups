@@ -43,30 +43,36 @@ function toDtstart(date: Date): string {
  * Builds a recurring schedule from the days and times read out of a source.
  *
  * `dtstart` is set to the next occurrence of the first listed day, so the
- * expansion in `lib/schedule.ts` starts from a real date.
+ * expansion in `lib/schedule.ts` starts from a real date. When a listing runs
+ * more than once a day, every slot is stored so the UI can show them all.
  *
- * @param input Days, start and end times and the term-time flag.
+ * @param input Days, one or more time slots and the term-time flag.
  * @param from Reference date, defaults to now.
  * @returns A schedule, or null when the times are unusable.
  */
 export function buildSchedule(
   input: {
     days: string[];
-    start: string;
-    end: string;
+    slots: Array<{ start: string; end: string }>;
     termTimeOnly: boolean;
   },
   from: Date = new Date(),
 ): Schedule | null {
   const days = input.days.filter((day) => day in DAY_NUMBER);
-  if (days.length === 0) return null;
+  if (days.length === 0 || input.slots.length === 0) return null;
 
-  const startMinutes = minutesOf(input.start);
-  const endMinutes = minutesOf(input.end);
-  if (startMinutes === null || endMinutes === null) return null;
+  const slots: Array<{ start: string; end: string }> = [];
 
-  const durationMins = (endMinutes - startMinutes + 1440) % 1440;
-  if (durationMins === 0) return null;
+  for (const slot of input.slots) {
+    const startMinutes = minutesOf(slot.start);
+    const endMinutes = minutesOf(slot.end);
+    if (startMinutes === null || endMinutes === null) return null;
+    if (endMinutes <= startMinutes) return null;
+    slots.push({ start: slot.start, end: slot.end });
+  }
+
+  const first = slots[0];
+  const durationMins = (minutesOf(first.end) ?? 0) - (minutesOf(first.start) ?? 0);
 
   const today = new Date(
     Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate()),
@@ -74,6 +80,7 @@ export function buildSchedule(
   const target = DAY_NUMBER[days[0]];
   const delta = (target - today.getUTCDay() + 7) % 7;
   const startDate = new Date(today.getTime() + delta * 86_400_000);
+  const startMinutes = minutesOf(first.start) ?? 0;
   startDate.setUTCHours(
     Math.floor(startMinutes / 60),
     startMinutes % 60,
@@ -88,6 +95,7 @@ export function buildSchedule(
     durationMins,
     timezone: "Europe/London",
     ...(input.termTimeOnly ? { termTimeOnly: true } : {}),
+    ...(slots.length > 1 ? { slots } : {}),
   };
 }
 

@@ -19,17 +19,19 @@ export const DAY_CODES: Record<string, string> = {
   sun: "SU",
 };
 
-export interface TimeSlot {
-  days: string[];
+export interface ParsedSlot {
   /** `HH:MM`, 24-hour. */
   start: string;
   end: string;
 }
 
 export interface ParsedSchedule {
-  slots: TimeSlot[];
+  /** Weekday codes the session runs on. */
+  days: string[];
+  /** One entry per session in the day; several means it runs more than once. */
+  slots: ParsedSlot[];
   termTimeOnly: boolean;
-  /** True when the day/time pairing in the source is not unambiguous. */
+  /** True when the day/time pairing is not knowable from the text. */
   ambiguous: boolean;
   raw: string;
 }
@@ -116,9 +118,9 @@ function extractDays(text: string): string[] {
  * Parses free-text schedules such as `Wednesday 2.00 to 3.15` or
  * `Tuesday, Thursday 10.00 to 11.30, 1.00 to 2:30`.
  *
- * When a cell lists more than one time range the pairing with the listed days
- * is not knowable from the text, so the result is marked ambiguous and the
- * record is flagged rather than guessed at.
+ * Several time ranges on the same day are treated as sessions run more than
+ * once that day, which is how these listings actually work. Ranges that
+ * overlap cannot be a sequence of sessions, so those stay ambiguous.
  *
  * @param input Raw `Days and times` value.
  * @returns Parsed schedule, or null when no time range can be read.
@@ -147,29 +149,26 @@ export function parseDaysAndTimes(input: string): ParsedSchedule | null {
 
   if (ranges.length === 0) return null;
 
-  if (ranges.length === 1) {
-    return {
-      slots: [
-        {
-          days,
-          start: formatMinutes(ranges[0].start),
-          end: formatMinutes(ranges[0].end),
-        },
-      ],
-      termTimeOnly,
-      ambiguous: days.length === 0,
-      raw,
-    };
-  }
+  const unique = ranges.filter(
+    (range, index) =>
+      ranges.findIndex(
+        (other) => other.start === range.start && other.end === range.end,
+      ) === index,
+  );
+
+  unique.sort((a, b) => a.start - b.start);
+  const overlapping = unique.some(
+    (range, index) => index > 0 && range.start < unique[index - 1].end,
+  );
 
   return {
-    slots: ranges.map((range) => ({
-      days,
+    days,
+    slots: unique.map((range) => ({
       start: formatMinutes(range.start),
       end: formatMinutes(range.end),
     })),
     termTimeOnly,
-    ambiguous: true,
+    ambiguous: days.length === 0 || overlapping,
     raw,
   };
 }

@@ -60,41 +60,35 @@ export function extractBirminghamForwardSteps(html: string): ExtractionResult {
       const contact = parseContact(cells[3] ?? "");
       const reviewReasons: string[] = [];
 
-      if (!parsed) reviewReasons.push("schedule could not be read");
       if (parsed?.ambiguous) reviewReasons.push("schedule pairing unclear");
 
-      // A cell listing several ranges is recorded once per range, all flagged.
-      const slots = parsed?.slots ?? [null];
-
-      for (const slot of slots) {
-        records.push({
-          sourceRef: slots.length > 1 ? `${sourceRef}:${slot?.start}` : sourceRef,
-          title: venue.groupName ?? "Stay and Play",
-          category: "Stay and Play",
-          description: "",
-          venueName: venue.name,
-          addressLines: venue.addressLines,
-          postcode: venue.postcode,
-          schedule: slot
-            ? { days: slot.days, start: slot.start, end: slot.end }
-            : null,
-          termTimeOnly: parsed?.termTimeOnly ?? false,
-          ages,
-          contact:
-            contact.phone || contact.email
-              ? { phone: contact.phone, email: contact.email }
-              : undefined,
-          confidence: reviewReasons.length === 0 ? 0.95 : 0.4,
-          needsReview: reviewReasons.length > 0,
-          reviewReasons,
-          evidence: {
-            venue: cells[0] ?? "",
-            ages: cells[1] ?? "",
-            schedule: cells[2] ?? "",
-            contact: cells[3] ?? "",
-          },
-        });
-      }
+      records.push({
+        sourceRef,
+        title: venue.groupName ?? "Stay and Play",
+        category: "Stay and Play",
+        description: "",
+        venueName: venue.name,
+        addressLines: venue.addressLines,
+        postcode: venue.postcode,
+        schedule: parsed
+          ? { days: parsed.days, slots: parsed.slots }
+          : null,
+        termTimeOnly: parsed?.termTimeOnly ?? false,
+        ages,
+        contact:
+          contact.phone || contact.email
+            ? { phone: contact.phone, email: contact.email }
+            : undefined,
+        confidence: reviewReasons.length === 0 ? 0.95 : 0.4,
+        needsReview: reviewReasons.length > 0,
+        reviewReasons,
+        evidence: {
+          venue: cells[0] ?? "",
+          ages: cells[1] ?? "",
+          schedule: cells[2] ?? "",
+          contact: cells[3] ?? "",
+        },
+      });
     });
   }
 

@@ -88,6 +88,13 @@ export function ListingDetail({
           </div>
         ) : null}
 
+        {listing.schedule ? null : (
+          <p className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+            Date and time information isn&apos;t available for this listing.
+            {contact ? " Contact the organiser to confirm." : ""}
+          </p>
+        )}
+
         <dl className="mt-4 space-y-3">
           {listing.schedule ? (
             <div>
@@ -100,26 +107,28 @@ export function ListingDetail({
             </div>
           ) : null}
 
-          <div>
-            <dt className="text-[11px] font-semibold tracking-wide text-stone-400 uppercase">
-              Next sessions
-            </dt>
-            <dd className="mt-1 space-y-0.5 text-stone-700">
-              {sessions.slice(0, 6).map((session) => (
-                <p key={session.start.toISOString()} className="tabular-nums">
-                  <span className="font-medium text-stone-900">
-                    {SESSION_DATE_FORMAT.format(session.start)}
-                  </span>{" "}
-                  {formatTimeRange(session.start, session.end)}
-                </p>
-              ))}
-              {sessions.length > 6 ? (
-                <p className="text-xs text-stone-500">
-                  and {sessions.length - 6} more in the next two weeks
-                </p>
-              ) : null}
-            </dd>
-          </div>
+          {listing.schedule ? (
+            <div>
+              <dt className="text-[11px] font-semibold tracking-wide text-stone-400 uppercase">
+                Next sessions
+              </dt>
+              <dd className="mt-1 space-y-0.5 text-stone-700">
+                {sessions.slice(0, 6).map((session) => (
+                  <p key={session.start.toISOString()} className="tabular-nums">
+                    <span className="font-medium text-stone-900">
+                      {SESSION_DATE_FORMAT.format(session.start)}
+                    </span>{" "}
+                    {formatTimeRange(session.start, session.end)}
+                  </p>
+                ))}
+                {sessions.length > 6 ? (
+                  <p className="text-xs text-stone-500">
+                    and {sessions.length - 6} more in the next two weeks
+                  </p>
+                ) : null}
+              </dd>
+            </div>
+          ) : null}
 
           <div>
             <dt className="text-[11px] font-semibold tracking-wide text-stone-400 uppercase">

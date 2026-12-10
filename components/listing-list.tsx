@@ -2,10 +2,12 @@
 
 import { useMemo } from "react";
 import { formatDayHeading, type ListingSummary } from "@/lib/listings";
+import type { Listing } from "@/lib/types";
 import { ListingCard } from "./listing-card";
 
 interface ListingListProps {
   summaries: ListingSummary[];
+  undated: Listing[];
   today: Date | null;
   selectedId: string | null;
   onSelect: (id: string) => void;
@@ -18,13 +20,16 @@ interface DayGroup {
 }
 
 /**
- * Renders one row per listing, grouped under the day of its next session.
+ * Renders one row per listing, grouped under the day of its next session, with
+ * undated listings collected at the end.
  *
- * @param props Listing summaries, the reference date, selection and handler.
+ * @param props Listing summaries, undated listings, the reference date,
+ *   selection and handler.
  * @returns The grouped list.
  */
 export function ListingList({
   summaries,
+  undated,
   today,
   selectedId,
   onSelect,
@@ -51,7 +56,7 @@ export function ListingList({
     return result;
   }, [summaries, today]);
 
-  if (summaries.length === 0) {
+  if (summaries.length === 0 && undated.length === 0) {
     return (
       <div className="px-6 py-12 text-center">
         <p className="text-sm font-medium text-stone-700">Nothing matches</p>
@@ -73,7 +78,8 @@ export function ListingList({
             {group.items.map((summary) => (
               <ListingCard
                 key={summary.listing.id}
-                summary={summary}
+                listing={summary.listing}
+                sessionCount={summary.occurrences.length}
                 selected={selectedId === summary.listing.id}
                 onSelect={onSelect}
               />
@@ -81,6 +87,25 @@ export function ListingList({
           </ul>
         </section>
       ))}
+
+      {undated.length > 0 ? (
+        <section>
+          <h2 className="sticky top-0 z-10 border-b border-stone-100 bg-stone-50/95 px-4 py-2 text-[11px] font-semibold tracking-wide text-stone-500 uppercase backdrop-blur">
+            No date or time listed
+          </h2>
+          <ul>
+            {undated.map((listing) => (
+              <ListingCard
+                key={listing.id}
+                listing={listing}
+                sessionCount={0}
+                selected={selectedId === listing.id}
+                onSelect={onSelect}
+              />
+            ))}
+          </ul>
+        </section>
+      ) : null}
     </div>
   );
 }

@@ -5,6 +5,8 @@ export type Availability = "public" | "doubt";
 export interface PublicationInput {
   /** True when the record has a usable schedule (always true for places). */
   hasSchedule: boolean;
+  /** True when the source printed a phone number or email. */
+  hasContact: boolean;
   geo: { lat: number; lng: number } | null;
   availability: Availability;
   schemaValid: boolean;
@@ -61,7 +63,11 @@ export function decidePublication(input: PublicationInput): PublicationDecision 
   const reviewReasons: string[] = [];
 
   if (!input.schemaValid) reviewReasons.push("schema invalid");
-  if (!input.hasSchedule) reviewReasons.push("no usable schedule");
+  // A listing with no date or time is still useful, but only if someone can be
+  // asked about it.
+  if (!input.hasSchedule && !input.hasContact) {
+    reviewReasons.push("no date or time, and no contact details");
+  }
   if (!input.geo) reviewReasons.push("could not be placed on the map");
   else if (!isInsideRegion(input.geo)) reviewReasons.push("outside the West Midlands");
   if (input.availability === "doubt") reviewReasons.push("public availability in doubt");
@@ -77,6 +83,7 @@ export function decidePublication(input: PublicationInput): PublicationDecision 
   }
 
   const flagReasons: string[] = [];
+  if (!input.hasSchedule) flagReasons.push("no date or time in source");
   if (input.locationPrecision === "postcode") flagReasons.push("postcode-only location");
   if (!input.hasAgeRange) flagReasons.push("no age range in source");
   for (const reason of input.extraFlags ?? []) flagReasons.push(reason);

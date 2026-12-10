@@ -148,21 +148,22 @@ function buildListing(
   const schedule = record.schedule
     ? buildSchedule({
         days: record.schedule.days,
-        start: record.schedule.start,
-        end: record.schedule.end,
+        slots: record.schedule.slots,
         termTimeOnly: record.termTimeOnly,
       })
     : null;
 
+  const firstSlot = record.schedule?.slots[0];
+
   const listing: Listing = {
     id:
-      schedule && record.schedule
+      schedule && record.schedule && firstSlot
         ? listingIdFor({
             venueName: record.venueName,
             postcode: record.postcode ?? geo.district,
             title: record.title,
             days: record.schedule.days,
-            start: record.schedule.start,
+            start: firstSlot.start,
           })
         : idFromSourceRef(record.sourceRef),
     kind: "session",
@@ -198,6 +199,7 @@ function buildListing(
 
   const decision = decidePublication({
     hasSchedule: Boolean(schedule),
+    hasContact: Boolean(record.contact?.phone || record.contact?.email),
     geo,
     availability: "public",
     schemaValid: true,

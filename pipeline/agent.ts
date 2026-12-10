@@ -13,8 +13,7 @@ const AgentRecordSchema = z.object({
   schedule: z
     .object({
       days: z.array(z.string()),
-      start: z.string(),
-      end: z.string(),
+      slots: z.array(z.object({ start: z.string(), end: z.string() })).min(1),
     })
     .nullable()
     .default(null),

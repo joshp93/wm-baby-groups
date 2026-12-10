@@ -1,10 +1,11 @@
 "use client";
 
 import { describeSchedule } from "@/lib/schedule";
-import type { ListingSummary } from "@/lib/listings";
+import type { Listing } from "@/lib/types";
 
 interface ListingCardProps {
-  summary: ListingSummary;
+  listing: Listing;
+  sessionCount: number;
   selected: boolean;
   onSelect: (id: string) => void;
 }
@@ -12,11 +13,16 @@ interface ListingCardProps {
 /**
  * Renders one listing as a row, with its schedule rather than a single session.
  *
- * @param props The listing summary, its selection state and the select handler.
+ * @param props The listing, how many sessions fall in the window, selection
+ *   state and the select handler.
  * @returns A selectable list item.
  */
-export function ListingCard({ summary, selected, onSelect }: ListingCardProps) {
-  const { listing, occurrences } = summary;
+export function ListingCard({
+  listing,
+  sessionCount,
+  selected,
+  onSelect,
+}: ListingCardProps) {
   const showVenue = listing.venue.name !== listing.title;
 
   return (
@@ -44,7 +50,11 @@ export function ListingCard({ summary, selected, onSelect }: ListingCardProps) {
               <span className="mt-0.5 block truncate text-xs text-stone-500">
                 {describeSchedule(listing.schedule)}
               </span>
-            ) : null}
+            ) : (
+              <span className="mt-0.5 block truncate text-xs font-medium text-amber-700">
+                No date or time listed
+              </span>
+            )}
 
             {listing.tags.length > 0 ? (
               <span className="mt-1.5 flex flex-wrap gap-1">
@@ -62,9 +72,9 @@ export function ListingCard({ summary, selected, onSelect }: ListingCardProps) {
             ) : null}
           </span>
 
-          {occurrences.length > 1 ? (
+          {sessionCount > 1 ? (
             <span className="shrink-0 rounded-md bg-teal-50 px-1.5 py-0.5 text-[11px] font-semibold text-teal-800">
-              {occurrences.length} sessions
+              {sessionCount} sessions
             </span>
           ) : null}
         </span>

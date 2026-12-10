@@ -343,7 +343,7 @@ that would send a parent to the wrong place, not to hold everything back.
 | Condition | Why it blocks |
 | --- | --- |
 | Cannot be placed inside the West Midlands bbox | A pin in the wrong place is worse than no pin |
-| No usable schedule at all (for a session) | "Some time" is not a listing |
+| No date or time **and** no contact details | Nothing confirms when it runs and nobody to ask |
 | Public availability in doubt — login wall, members-only, ambiguous visibility | Never publish something we are not sure is public |
 | Fetch came from an unregistered host or ignored robots | Provenance failure |
 | Schema still invalid after one repair attempt | Malformed data must not reach the map |
@@ -353,6 +353,7 @@ that would send a parent to the wrong place, not to hold everything back.
 | Condition | Result |
 | --- | --- |
 | Postcode known, street address missing | Publish with `locationPrecision: "postcode"`; the detail card says so |
+| No date or time, but a contact is printed | Publish with a visible "date and time not available, contact the organiser" warning |
 | Age range missing | Publish with no age band and no age tags |
 | Price missing | Publish, "check with the organiser" |
 | Contact missing | Publish |
@@ -601,6 +602,11 @@ M1 and M2 together are the critical path; everything after is additive.
   its audit entries were removed.
 - **Outstanding for M3:** Google sign-in (needs an OAuth client in the console),
   organiser submissions and the claim flow, and a diff view in the admin.
+- **Extraction refinements:** a listing that runs several times a day is now one
+  record with `schedule.slots` (e.g. 10:00–12:00 and 13:00–14:30) instead of
+  several records, and a listing with no date or time publishes with a warning
+  as long as the source prints a contact. Birmingham now yields 126 records:
+  123 published (2 withheld, 2 expired), up from 114.
 - **Outstanding for M1:** the Sandwell vision extractor (needs a model key), an
   MCP transport (the tools are plain modules today), and the golden-set eval
   harness.

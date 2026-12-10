@@ -54,6 +54,14 @@ export const VenueSchema = z.object({
     .lte(REGION_BOUNDS.maxLng),
 });
 
+/** Wall-clock time, `HH:MM`. */
+export const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export const ScheduleSlotSchema = z.object({
+  start: z.string().regex(TIME_PATTERN, "expected HH:MM"),
+  end: z.string().regex(TIME_PATTERN, "expected HH:MM"),
+});
+
 export const ScheduleSchema = z
   .object({
     kind: z.enum(["recurring", "oneoff"]),
@@ -64,11 +72,21 @@ export const ScheduleSchema = z
     durationMins: z.number().int().positive().max(600),
     timezone: z.literal("Europe/London"),
     termTimeOnly: z.boolean().optional(),
+    /**
+     * More than one session per day, e.g. 10:00–12:00 and 13:00–14:30.
+     * When present it supersedes `dtstart`/`durationMins` for expansion;
+     * those two still describe the first slot.
+     */
+    slots: z.array(ScheduleSlotSchema).min(1).optional(),
   })
   .refine((schedule) => schedule.kind === "oneoff" || Boolean(schedule.rrule), {
     message: "a recurring schedule needs an rrule",
     path: ["rrule"],
-  });
+  })
+  .refine(
+    (schedule) => !schedule.slots || schedule.slots.every((slot) => slot.start !== slot.end),
+    { message: "a slot must have a duration", path: ["slots"] },
+  );
 
 export const PriceSchema = z.object({
   label: z.string().min(1),
@@ -141,6 +159,7 @@ export type ListingStatus = z.infer<typeof ListingStatusSchema>;
 export type ListingKind = z.infer<typeof ListingKindSchema>;
 export type Venue = z.infer<typeof VenueSchema>;
 export type Schedule = z.infer<typeof ScheduleSchema>;
+export type ScheduleSlot = z.infer<typeof ScheduleSlotSchema>;
 export type Price = z.infer<typeof PriceSchema>;
 export type ListingContact = z.infer<typeof ContactSchema>;
 export type AgeRange = z.infer<typeof AgeRangeSchema>;

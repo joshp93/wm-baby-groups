@@ -167,6 +167,54 @@ export function summariseListings(occurrences: Occurrence[]): ListingSummary[] {
 }
 
 /**
+ * Applies the non-temporal filters to a single listing.
+ *
+ * @param listing Listing to test.
+ * @param filters Active filters; the day filter is handled by the caller.
+ * @returns True when the listing matches.
+ */
+export function matchesFilters(listing: Listing, filters: Filters): boolean {
+  const query = filters.query.trim().toLowerCase();
+  const band = filters.ageBand
+    ? AGE_BANDS.find((candidate) => candidate.id === filters.ageBand)
+    : undefined;
+
+  if (filters.freeOnly && !listing.price.isFree) return false;
+
+  if (band) {
+    if (!listing.ages) return false;
+    const overlaps =
+      listing.ages.minMonths < band.range.maxMonths &&
+      listing.ages.maxMonths > band.range.minMonths;
+    if (!overlaps) return false;
+  }
+
+  if (
+    filters.tags.length > 0 &&
+    !filters.tags.some((tag) => listing.tags.includes(tag))
+  ) {
+    return false;
+  }
+
+  if (query) {
+    const haystack = [
+      listing.title,
+      listing.description,
+      listing.venue.name,
+      listing.venue.borough,
+      listing.venue.postcode,
+      listing.sourceName,
+      ...listing.tags,
+    ]
+      .join(" ")
+      .toLowerCase();
+    if (!haystack.includes(query)) return false;
+  }
+
+  return true;
+}
+
+/**
  * Applies the UI filters to a list of sessions.
  *
  * Activity chips are OR-ed; age, day, price and text filters are AND-ed.
@@ -179,45 +227,24 @@ export function filterOccurrences(
   occurrences: Occurrence[],
   filters: Filters,
 ): Occurrence[] {
-  const query = filters.query.trim().toLowerCase();
-  const band = filters.ageBand
-    ? AGE_BANDS.find((candidate) => candidate.id === filters.ageBand)
-    : undefined;
+  return occurrences.filter(
+    ({ listing, start }) =>
+      (filters.day === null || weekdayOf(start) === filters.day) &&
+      matchesFilters(listing, filters),
+  );
+}
 
-  return occurrences.filter(({ listing, start }) => {
-    if (filters.day !== null && weekdayOf(start) !== filters.day) return false;
-    if (filters.freeOnly && !listing.price.isFree) return false;
-
-    if (band) {
-      if (!listing.ages) return false;
-      const overlaps =
-        listing.ages.minMonths < band.range.maxMonths &&
-        listing.ages.maxMonths > band.range.minMonths;
-      if (!overlaps) return false;
-    }
-
-    if (
-      filters.tags.length > 0 &&
-      !filters.tags.some((tag) => listing.tags.includes(tag))
-    ) {
-      return false;
-    }
-
-    if (query) {
-      const haystack = [
-        listing.title,
-        listing.description,
-        listing.venue.name,
-        listing.venue.borough,
-        listing.venue.postcode,
-        listing.sourceName,
-        ...listing.tags,
-      ]
-        .join(" ")
-        .toLowerCase();
-      if (!haystack.includes(query)) return false;
-    }
-
-    return true;
-  });
+/**
+ * Selects published listings that have no schedule.
+ *
+ * These cannot be placed on a day, so the day filter does not apply to them.
+ *
+ * @param listings Listings to filter.
+ * @param filters Active filter state.
+ * @returns Undated listings that match the other filters.
+ */
+export function filterUndated(listings: Listing[], filters: Filters): Listing[] {
+  return listings.filter(
+    (listing) => !listing.schedule && matchesFilters(listing, filters),
+  );
 }
