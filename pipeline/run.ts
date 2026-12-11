@@ -12,6 +12,7 @@ import { idFromSourceRef, listingIdFor } from "./identity";
 import { isSignificantDrop } from "./anomaly";
 import { boroughFromDistrict, decidePublication } from "./publication";
 import { buildSchedule } from "../lib/schedule-build";
+import { priceFor } from "./price";
 import { getSource, SOURCES, type SourceConfig } from "./sources";
 import { createStore, resolveStoreConfig } from "./store";
 import { markMissing, mergeListing } from "./store/merge";
@@ -169,6 +170,8 @@ function buildListing(
       })
     : null;
 
+  const price = priceFor(record.price);
+
   const firstDay = record.schedule?.days[0] ?? "";
   const firstSlot =
     record.schedule?.slotsByDay?.[firstDay]?.[0] ?? record.schedule?.slots?.[0];
@@ -196,7 +199,7 @@ function buildListing(
       lat: geo.lat,
       lng: geo.lng,
     },
-    price: { label: "Not stated", isFree: false },
+    price,
     sourceUrl: source.url,
     sourceName: source.name,
     ...(record.contact ? { contact: record.contact } : {}),
@@ -205,6 +208,7 @@ function buildListing(
       description: record.description,
       category: record.category,
       termTimeOnly: record.termTimeOnly,
+      isFree: price.isFree,
     }),
     ages: record.ages,
     status: "needs_review",
@@ -454,6 +458,7 @@ main().catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);
 });
+
 
 
 

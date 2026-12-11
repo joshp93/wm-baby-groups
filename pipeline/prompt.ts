@@ -15,6 +15,7 @@ export const RECORD_CONTRACT = `Return JSON exactly of this shape, with every fi
     "schedule": {"days": ["MO"], "slots": [{"start": "10:00", "end": "11:00"}]},
     "termTimeOnly": false,
     "ages": {"minMonths": 0, "maxMonths": 12},
+    "price": {"label": "£3 per child", "isFree": false},
     "contact": {"phone": "+44...", "email": "..."},
     "confidence": 0.9,
     "needsReview": false,
@@ -28,6 +29,10 @@ Rules for the shape:
   "slotsByDay": {"MO": [{"start": "09:30", "end": "11:00"}], "TU": [...]}
   instead of "slots".
 - "ages" is null when no age range is printed. Never a string.
+- "price" is null when nothing about cost is printed. Cost is often in prose,
+  not a field: "free sessions", "£3 per child", "donations welcome". Quote the
+  source's own wording in "label" and set "isFree" only when the source says it
+  is free or there is no charge.
 - "contact" may be omitted entirely when nothing is printed.
 - "days" uses MO TU WE TH FR SA SU.
 - Times are 24-hour HH:MM.
@@ -52,3 +57,4 @@ export function buildPrompt(source: SourceConfig, document: string): string {
     document,
   ].join("\n");
 }
+

@@ -155,7 +155,9 @@ export function ListingDetail({
             <dt className="text-[11px] font-semibold tracking-wide text-stone-400 uppercase">
               Cost
             </dt>
-            <dd className="mt-1 text-stone-700">{listing.price.label}</dd>
+            <dd className="mt-1 text-stone-700">
+                {listing.price.isFree ? "Free" : listing.price.label}
+              </dd>
           </div>
 
           {contact && (contact.phone || contact.email) ? (
@@ -227,3 +229,4 @@ export function ListingDetail({
     </article>
   );
 }
+

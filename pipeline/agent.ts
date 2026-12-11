@@ -26,6 +26,10 @@ const AgentRecordSchema = z.object({
     .object({ minMonths: z.number(), maxMonths: z.number() })
     .nullable()
     .default(null),
+  price: z
+    .object({ label: z.string().min(1), isFree: z.boolean() })
+    .nullable()
+    .default(null),
   contact: z
     .object({ phone: z.string().optional(), email: z.string().optional() })
     .optional(),
@@ -213,6 +217,7 @@ export async function extractWithAgent({
 
   return { records, skipped: [] };
 }
+
 
 
 

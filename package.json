@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "visual": "node scripts/visual-check.mjs",
     "ingest": "tsx pipeline/run.ts",
-    "test": "tsx --test pipeline/pipeline.test.ts pipeline/schedule-text.test.ts pipeline/normalise.test.ts pipeline/robots.test.ts pipeline/tagging.test.ts pipeline/store/merge.test.ts pipeline/verify-logic.test.ts pipeline/anomaly.test.ts pipeline/agent.test.ts pipeline/prompt.test.ts pipeline/extract/image-flyer.test.ts lib/snapshot-format.test.ts",
+    "test": "tsx --test pipeline/pipeline.test.ts pipeline/schedule-text.test.ts pipeline/normalise.test.ts pipeline/robots.test.ts pipeline/tagging.test.ts pipeline/store/merge.test.ts pipeline/verify-logic.test.ts pipeline/anomaly.test.ts pipeline/agent.test.ts pipeline/prompt.test.ts pipeline/price.test.ts pipeline/extract/image-flyer.test.ts lib/snapshot-format.test.ts",
     "snapshot": "tsx pipeline/publish.ts",
     "emulators": "firebase emulators:start --only firestore --project demo-wm-baby-groups",
     "deploy": "npm run build && firebase deploy --only hosting,functions,firestore:rules,firestore:indexes",

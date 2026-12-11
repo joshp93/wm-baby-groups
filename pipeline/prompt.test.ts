@@ -22,6 +22,7 @@ test("names every field the schema requires", () => {
     "schedule",
     "termTimeOnly",
     "ages",
+    "price",
     "confidence",
     "needsReview",
     "reviewReasons",
@@ -45,3 +46,4 @@ test("includes the source, the contract and the document", () => {
   assert.ok(prompt.includes(RECORD_CONTRACT));
   assert.ok(prompt.trimEnd().endsWith("Baby Club is on Mondays"));
 });
+

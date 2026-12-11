@@ -29,6 +29,9 @@ written in several styles (`10 - 11am`, `11 - 12noon`, `1.30 - 2.30pm`).
   and set `needsReview: true` with the reason.
 - Take `description` and `ages` from the service page text, not the flyer, and
   only if they are present there.
+- Price is usually in the page prose, not on the flyer: "free sessions",
+  "£2 per family", "donations welcome". Put the source's own wording in
+  `price.label` and set `price.isFree` only when it says it is free.
 - Confidence is your own estimate: 0.9+ only when the text is crisp and
   unambiguous.
 
@@ -41,3 +44,4 @@ Return an empty tag list. Tags are applied later from an approved vocabulary.
 - Do not infer a session that is not printed.
 - Do not carry a session from one flyer onto another.
 - Do not "tidy" venue names: `West Bromwich Central Family Hub` stays as written.
+

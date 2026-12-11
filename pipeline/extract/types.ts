@@ -24,6 +24,8 @@ export interface ExtractedRecord {
   schedule: ExtractedSchedule | null;
   termTimeOnly: boolean;
   ages: { minMonths: number; maxMonths: number } | null;
+  /** Cost as the source words it; null when nothing is printed. */
+  price?: { label: string; isFree: boolean } | null;
   contact?: { phone?: string; email?: string };
   confidence: number;
   needsReview: boolean;
@@ -42,3 +44,4 @@ export interface ExtractionResult {
   records: ExtractedRecord[];
   skipped: SkippedRow[];
 }
+
