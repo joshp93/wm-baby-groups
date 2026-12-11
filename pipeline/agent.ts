@@ -98,6 +98,45 @@ export function buildUserContent(
 }
 
 /**
+ * Waits for a number of milliseconds.
+ *
+ * @param ms Delay.
+ * @returns A promise resolved after the delay.
+ */
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Runs a request, retrying transient failures.
+ *
+ * A nightly run should not lose a whole source because the provider throttled
+ * one call or a download blipped.
+ *
+ * @param run Function performing the request.
+ * @param attempts Total attempts.
+ * @returns The successful response.
+ * @throws The last error when every attempt fails.
+ */
+async function withRetry<T>(
+  run: () => Promise<T>,
+  attempts = 3,
+): Promise<T> {
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      lastError = error;
+      if (attempt < attempts) await pause(1500 * attempt);
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error("request failed");
+}
+
+/**
  * Downloads an image and encodes it as a data URL.
  *
  * @param url Absolute image URL.
@@ -105,19 +144,23 @@ export function buildUserContent(
  * @throws When the image is missing or too large.
  */
 async function toDataUrl(url: string): Promise<string> {
-  const response = await fetch(url, {
-    signal: AbortSignal.timeout(30_000),
-    headers: { "user-agent": "wm-baby-groups/0.1" },
+  return withRetry(async () => {
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(30_000),
+      headers: { "user-agent": "wm-baby-groups/0.1" },
+    });
+    if (!response.ok) {
+      throw new Error(`image fetch failed: ${response.status} ${url}`);
+    }
+
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.byteLength > MAX_IMAGE_BYTES) {
+      throw new Error(`image too large (${bytes.byteLength} bytes): ${url}`);
+    }
+
+    const type = response.headers.get("content-type") ?? "image/jpeg";
+    return `data:${type.split(";")[0]};base64,${bytes.toString("base64")}`;
   });
-  if (!response.ok) throw new Error(`image fetch failed: ${response.status} ${url}`);
-
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.byteLength > MAX_IMAGE_BYTES) {
-    throw new Error(`image too large (${bytes.byteLength} bytes): ${url}`);
-  }
-
-  const type = response.headers.get("content-type") ?? "image/jpeg";
-  return `data:${type.split(";")[0]};base64,${bytes.toString("base64")}`;
 }
 
 export interface AgentExtractionInput {
@@ -166,22 +209,30 @@ export async function extractWithAgent({
 
   const prompt = buildPrompt(source, trimmed);
 
-  const response = await fetch(`${config.baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${config.apiKey}`,
-    },
-    signal: AbortSignal.timeout(300_000),
-    body: JSON.stringify({
-      model: config.model,
-      temperature: 0,
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: brief },
-        { role: "user", content: buildUserContent(prompt, dataUrls) },
-      ],
-    }),
+  const response = await withRetry(async () => {
+    const result = await fetch(`${config.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${config.apiKey}`,
+      },
+      signal: AbortSignal.timeout(300_000),
+      body: JSON.stringify({
+        model: config.model,
+        temperature: 0,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: brief },
+          { role: "user", content: buildUserContent(prompt, dataUrls) },
+        ],
+      }),
+    });
+
+    if (result.status === 429 || result.status >= 500) {
+      throw new Error(`transient agent failure: ${result.status}`);
+    }
+
+    return result;
   });
 
   if (!response.ok) {
@@ -217,6 +268,8 @@ export async function extractWithAgent({
 
   return { records, skipped: [] };
 }
+
+
 
 
 

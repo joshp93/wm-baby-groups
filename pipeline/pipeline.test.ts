@@ -129,3 +129,36 @@ test("gives a session a stable id across runs", () => {
   assert.notEqual(listingIdFor(input), listingIdFor({ ...input, start: "10:00" }));
   assert.notEqual(listingIdFor(input), listingIdFor({ ...input, days: ["TH"] }));
 });
+
+test("keeps recurring ids stable when a date is absent", () => {
+  const input = {
+    venueName: "Doddington Family Hub",
+    postcode: "B32 4EL",
+    title: "Stay and Play",
+    days: ["WE"],
+    start: "14:00",
+  };
+
+  // Pinned: changing the id material re-keys every record in production.
+  assert.equal(listingIdFor(input), "e29615c479d5a6f8");
+  assert.equal(listingIdFor({ ...input, date: undefined }), "e29615c479d5a6f8");
+});
+
+test("separates one-off sessions by date", () => {
+  const input = {
+    venueName: "Blackheath Library",
+    postcode: "B65 0EA",
+    title: "Zumbini",
+    days: [] as string[],
+    start: "13:15",
+  };
+
+  assert.equal(
+    listingIdFor({ ...input, date: "2026-12-11" }),
+    "db4b81ac5da25320",
+  );
+  assert.notEqual(
+    listingIdFor({ ...input, date: "2026-12-11" }),
+    listingIdFor({ ...input, date: "2026-12-18" }),
+  );
+});

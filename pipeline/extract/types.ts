@@ -4,6 +4,8 @@ export interface ExtractedSchedule {
   slots?: Array<{ start: string; end: string }>;
   /** Per-day slots when the days differ. */
   slotsByDay?: Record<string, Array<{ start: string; end: string }>>;
+  /** One-off session as wall-clock `yyyy-mm-ddThh:mm`; overrides the recurrence. */
+  oneOff?: string;
 }
 
 /**
@@ -27,6 +29,7 @@ export interface ExtractedRecord {
   /** Cost as the source words it; null when nothing is printed. */
   price?: { label: string; isFree: boolean } | null;
   contact?: { phone?: string; email?: string };
+  bookingUrl?: string;
   confidence: number;
   needsReview: boolean;
   reviewReasons: string[];
@@ -44,4 +47,5 @@ export interface ExtractionResult {
   records: ExtractedRecord[];
   skipped: SkippedRow[];
 }
+
 

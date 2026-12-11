@@ -1,6 +1,8 @@
 # Pipeline runtime: fetch, extract, verify, publish.
 # The website is not in this image; only the ingest code and its deps.
-FROM node:22-slim
+# Playwright base image: the Changes sources need a real browser, and this
+# ships Chromium with its system dependencies already installed.
+FROM mcr.microsoft.com/playwright:v1.65.2-noble
 
 WORKDIR /app
 ENV NODE_ENV=production
@@ -17,4 +19,5 @@ COPY scripts ./scripts
 RUN chmod +x pipeline/entrypoint.sh
 
 CMD ["./pipeline/entrypoint.sh"]
+
 

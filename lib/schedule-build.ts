@@ -129,3 +129,22 @@ export function buildSchedule(
       : { slotsByDay: perDay }),
   };
 }
+
+/**
+ * Builds a one-off session from an explicit date and time.
+ *
+ * @param dtstart Wall-clock start, `yyyy-mm-ddThh:mm`.
+ * @param durationMins Session length in minutes.
+ * @returns A one-off schedule.
+ */
+export function buildOneOffSchedule(
+  dtstart: string,
+  durationMins: number,
+): Schedule {
+  return {
+    kind: "oneoff",
+    dtstart,
+    durationMins: Math.max(1, Math.round(durationMins)),
+    timezone: "Europe/London",
+  };
+}

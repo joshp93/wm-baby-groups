@@ -5,13 +5,14 @@ import { agentConfigFromEnv, extractWithAgent } from "./agent";
 import { loadEnvFile } from "./env";
 import { extractBirminghamForwardSteps } from "./extract/birmingham";
 import { extractImageFlyerSource } from "./extract/image-flyer";
+import { extractSandwellChanges } from "./extract/sandwell-changes";
 import type { ExtractedRecord, SkippedRow } from "./extract/types";
 import { fetchDocument, type FetchedDocument } from "./fetch";
 import { geocodePostcode, type GeoResult } from "./geocode";
 import { idFromSourceRef, listingIdFor } from "./identity";
 import { isSignificantDrop } from "./anomaly";
 import { boroughFromDistrict, decidePublication } from "./publication";
-import { buildSchedule } from "../lib/schedule-build";
+import { buildOneOffSchedule, buildSchedule } from "../lib/schedule-build";
 import { priceFor } from "./price";
 import { getSource, SOURCES, type SourceConfig } from "./sources";
 import { createStore, resolveStoreConfig } from "./store";
@@ -101,6 +102,13 @@ async function extract(
   const mode =
     options.extractor === "default" ? source.extractor : options.extractor;
 
+  // Browser-driven sources need no model key, so they are routed first.
+  if (source.type === "browser") {
+    return extractSandwellChanges(source, {
+      ...(options.pages ? { maxRows: options.pages } : {}),
+    });
+  }
+
   if (mode === "agent") {
     if (!agentConfigFromEnv()) {
       throw new Error(
@@ -153,28 +161,46 @@ async function resolvePostcode(
  * @param borough Borough confirmed from the geocoder or the source.
  * @returns A listing plus the reasons behind its status, or null when invalid.
  */
+/**
+ * Length of a slot in minutes.
+ *
+ * @param slot Start and end times, if known.
+ * @returns Duration in minutes, defaulting to an hour.
+ */
+function durationOf(slot: { start: string; end: string } | undefined): number {
+  if (!slot) return 60;
+  const minutes = (value: string) => {
+    const [hours, mins] = value.split(":").map(Number);
+    return hours * 60 + mins;
+  };
+  const duration = minutes(slot.end) - minutes(slot.start);
+  return duration > 0 ? duration : 60;
+}
+
 function buildListing(
   record: ExtractedRecord,
   source: SourceConfig,
   geo: GeoResult,
   borough: Borough,
 ): { listing: Listing; reviewReasons: string[]; flagReasons: string[] } | null {
-  const schedule = record.schedule
-    ? buildSchedule({
-        days: record.schedule.days,
-        ...(record.schedule.slots ? { slots: record.schedule.slots } : {}),
-        ...(record.schedule.slotsByDay
-          ? { slotsByDay: record.schedule.slotsByDay }
-          : {}),
-        termTimeOnly: record.termTimeOnly,
-      })
-    : null;
+  const firstSlot =
+    record.schedule?.slotsByDay?.[record.schedule?.days[0] ?? ""]?.[0] ??
+    record.schedule?.slots?.[0];
+
+  const schedule = record.schedule?.oneOff
+    ? buildOneOffSchedule(record.schedule.oneOff, durationOf(firstSlot))
+    : record.schedule
+      ? buildSchedule({
+          days: record.schedule.days,
+          ...(record.schedule.slots ? { slots: record.schedule.slots } : {}),
+          ...(record.schedule.slotsByDay
+            ? { slotsByDay: record.schedule.slotsByDay }
+            : {}),
+          termTimeOnly: record.termTimeOnly,
+        })
+      : null;
 
   const price = priceFor(record.price);
-
-  const firstDay = record.schedule?.days[0] ?? "";
-  const firstSlot =
-    record.schedule?.slotsByDay?.[firstDay]?.[0] ?? record.schedule?.slots?.[0];
 
   const listing: Listing = {
     id:
@@ -185,6 +211,9 @@ function buildListing(
             title: record.title,
             days: record.schedule.days,
             start: firstSlot.start,
+            ...(record.schedule.oneOff
+              ? { date: record.schedule.oneOff.slice(0, 10) }
+              : {}),
           })
         : idFromSourceRef(record.sourceRef),
     kind: "session",
@@ -203,12 +232,14 @@ function buildListing(
     sourceUrl: source.url,
     sourceName: source.name,
     ...(record.contact ? { contact: record.contact } : {}),
+    ...(record.bookingUrl ? { bookingUrl: record.bookingUrl } : {}),
     tags: tagListing({
       title: record.title,
       description: record.description,
       category: record.category,
       termTimeOnly: record.termTimeOnly,
       isFree: price.isFree,
+      bookingUrl: record.bookingUrl,
     }),
     ages: record.ages,
     status: "needs_review",
@@ -458,6 +489,8 @@ main().catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);
 });
+
+
 
 
 

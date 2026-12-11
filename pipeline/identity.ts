@@ -33,6 +33,8 @@ export interface ListingIdentity {
   title: string;
   days: string[];
   start: string;
+  /** For one-off sessions, the date, so two dates do not collide. */
+  date?: string;
 }
 
 /**
@@ -51,6 +53,9 @@ export function listingIdFor(input: ListingIdentity): string {
     slug(input.title),
     days,
     input.start,
+    // Only one-off sessions carry a date; appending an empty segment would
+    // re-key every existing recurring record.
+    ...(input.date ? [input.date] : []),
   ].join("|");
 
   return createHash("sha1").update(material).digest("hex").slice(0, 16);
@@ -82,3 +87,5 @@ export function placeIdFor(name: string, postcode: string): string {
 export function idFromSourceRef(sourceRef: string): string {
   return createHash("sha1").update(`ref|${sourceRef}`).digest("hex").slice(0, 16);
 }
+
+

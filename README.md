@@ -235,7 +235,10 @@ emptying the map. **Alerting is not wired yet**: attach a Cloud Monitoring alert
 policy to failed executions of `wm-baby-groups-pipeline` to be notified.
 
 The job ingests whatever is in `WM_SOURCES` (space-separated), defaulting to
-`birmingham-forward-steps`, so a new source has to be switched on deliberately:
+`birmingham-forward-steps`, so a new source has to be switched on deliberately.
+**It is currently Birmingham only.** The Sandwell sources are implemented but
+not scheduled: the flyer agent and the Changes browser extractor are both
+intermittent in the container (see `docs/PLAN.md`).
 
 ```bash
 gcloud run jobs update wm-baby-groups-pipeline \
