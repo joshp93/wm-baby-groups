@@ -370,7 +370,10 @@ async function main(): Promise<void> {
     }
   }
 
-  const previousRun = (await store.listRuns(1))[0];
+  // Compare against this source's previous run, not whatever ran last.
+  const previousRun = (await store.listRuns(50)).find(
+    (run) => run.sourceId === source.id,
+  );
   // Probe runs are deliberately partial, so a small count is expected.
   const anomalous =
     !options.limit &&
@@ -451,6 +454,7 @@ main().catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);
 });
+
 
 
 

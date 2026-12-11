@@ -10,7 +10,7 @@ const AgentRecordSchema = z.object({
   description: z.string().default(""),
   venueName: z.string().min(1),
   addressLines: z.array(z.string()).default([]),
-  postcode: z.string().min(5),
+  postcode: z.string().nullable().default(null),
   schedule: z
     .object({
       days: z.array(z.string()),
@@ -213,5 +213,6 @@ export async function extractWithAgent({
 
   return { records, skipped: [] };
 }
+
 
 

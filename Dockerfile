@@ -11,8 +11,10 @@ RUN npm ci --omit=dev
 COPY tsconfig.json ./
 COPY lib ./lib
 COPY pipeline ./pipeline
+COPY briefs ./briefs
 COPY scripts ./scripts
 
 RUN chmod +x pipeline/entrypoint.sh
 
 CMD ["./pipeline/entrypoint.sh"]
+

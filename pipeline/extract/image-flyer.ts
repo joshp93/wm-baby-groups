@@ -111,12 +111,24 @@ export async function extractImageFlyerSource(
       continue;
     }
 
-    const result = await extractWithAgent({
-      source,
-      brief,
-      document: toText(service.body),
-      images,
-    });
+    let result: ExtractionResult;
+    try {
+      result = await extractWithAgent({
+        source,
+        brief,
+        document: toText(service.body),
+        images,
+      });
+    } catch (error) {
+      skipped.push({
+        sourceRef: page,
+        reason: "agent failed",
+        detail: error instanceof Error ? error.message.slice(0, 300) : String(error),
+      });
+      continue;
+    }
+
+    console.log(`  page ${page}: ${result.records.length} record(s)`);
 
     for (const record of result.records) {
       records.push({
@@ -130,6 +142,7 @@ export async function extractImageFlyerSource(
 
   return { records, skipped };
 }
+
 
 
 

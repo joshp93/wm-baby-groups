@@ -5,7 +5,6 @@ out
 data/generated
 functions
 docs
-briefs
 public
 *.md
 .git
