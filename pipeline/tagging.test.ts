@@ -52,6 +52,20 @@ test("tags from the source's own category", () => {
   assert.deepEqual(tags, ["Stay & play"]);
 });
 
+test("tags breastfeeding support from the text or BfN name", () => {
+  assert.deepEqual(
+    tagListing({
+      title: "Brunswick Babies",
+      description: "Sandwell BfN (term time) Breastfeeding Support Groups",
+    }),
+    ["Breastfeeding support"],
+  );
+  assert.deepEqual(
+    tagListing({ title: "Little Ferns", description: "BfN support group" }),
+    ["Breastfeeding support"],
+  );
+});
+
 test("returns nothing when the text matches no vocabulary", () => {
   assert.deepEqual(tagListing({ title: "Coffee Morning", description: "" }), []);
 });

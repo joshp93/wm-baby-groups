@@ -37,6 +37,10 @@ const TEXT_RULES: Rule[] = [
   },
   { tag: "Arts & crafts", patterns: [/\bcrafts?\b/, /messy\s*play/] },
   { tag: "Music", patterns: [/\bmusic\b/, /\bsinging\b/, /\bsongs?\b/] },
+  {
+    tag: "Breastfeeding support",
+    patterns: [/breast\s*feeding/, /\bbfn\b/],
+  },
 ];
 
 export interface TagInput {

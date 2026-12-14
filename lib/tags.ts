@@ -23,6 +23,7 @@ export const TAGS: Record<string, TagMeta> = {
   Swimming: { group: "activity", colour: "#0284c7" },
   Outdoor: { group: "activity", colour: "#16a34a" },
   "Arts & crafts": { group: "activity", colour: "#db2777" },
+  "Breastfeeding support": { group: "activity", colour: "#be123c" },
 
   "0-6 months": { group: "age" },
   "6-12 months": { group: "age" },
