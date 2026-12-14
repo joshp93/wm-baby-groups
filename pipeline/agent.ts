@@ -1,5 +1,7 @@
 import { z } from "zod";
-import type { ExtractedRecord, ExtractionResult } from "./extract/types";
+import sharp from "sharp";
+import { permanent } from "./errors";
+import type { ExtractedRecord, ExtractionResult, TokenUsage } from "./extract/types";
 import { buildPrompt } from "./prompt";
 import type { SourceConfig } from "./sources";
 
@@ -18,6 +20,16 @@ const AgentRecordSchema = z.object({
       slotsByDay: z
         .record(z.array(z.object({ start: z.string(), end: z.string() })).min(1))
         .optional(),
+      /** `yyyy-mm-dd` when the item prints a specific calendar date. */
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      /** Monthly rule: nth weekday, or a fixed day of the month. */
+      monthly: z
+        .object({
+          nth: z.number().int().min(1).max(5).optional(),
+          weekday: z.string().optional(),
+          day: z.number().int().min(1).max(31).optional(),
+        })
+        .optional(),
     })
     .nullable()
     .default(null),
@@ -31,7 +43,11 @@ const AgentRecordSchema = z.object({
     .nullable()
     .default(null),
   contact: z
-    .object({ phone: z.string().optional(), email: z.string().optional() })
+    .object({
+      phone: z.string().nullable().optional(),
+      email: z.string().nullable().optional(),
+    })
+    .nullable()
     .optional(),
   confidence: z.number().min(0).max(1).default(0.5),
   needsReview: z.boolean().default(false),
@@ -52,6 +68,8 @@ export interface AgentConfig {
 const MAX_DOCUMENT_CHARS = 60_000;
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_IMAGE_WIDTH = 1600;
+const JPEG_QUALITY = 80;
 
 export type UserContentPart =
   | { type: "text"; text: string }
@@ -137,13 +155,13 @@ async function withRetry<T>(
 }
 
 /**
- * Downloads an image and encodes it as a data URL.
+ * Downloads an image, retrying transient failures.
  *
  * @param url Absolute image URL.
- * @returns `data:<type>;base64,<payload>`.
- * @throws When the image is missing or too large.
+ * @returns The image bytes.
+ * @throws When the response is not an image or is too large.
  */
-async function toDataUrl(url: string): Promise<string> {
+async function fetchImage(url: string): Promise<Buffer> {
   return withRetry(async () => {
     const response = await fetch(url, {
       signal: AbortSignal.timeout(30_000),
@@ -153,13 +171,129 @@ async function toDataUrl(url: string): Promise<string> {
       throw new Error(`image fetch failed: ${response.status} ${url}`);
     }
 
+    const contentType = (response.headers.get("content-type") ?? "")
+      .split(";")[0]
+      .trim()
+      .toLowerCase();
+    if (!contentType.startsWith("image/")) {
+      throw new Error(
+        `image fetch returned ${contentType || "no content type"}: ${url}`,
+      );
+    }
+
     const bytes = Buffer.from(await response.arrayBuffer());
     if (bytes.byteLength > MAX_IMAGE_BYTES) {
       throw new Error(`image too large (${bytes.byteLength} bytes): ${url}`);
     }
 
-    const type = response.headers.get("content-type") ?? "image/jpeg";
-    return `data:${type.split(";")[0]};base64,${bytes.toString("base64")}`;
+    return bytes;
+  });
+}
+
+/**
+ * Downloads an image, normalises it and encodes it as a data URL.
+ *
+ * Images are re-encoded as JPEG and capped in width so the request stays small
+ * and any format the model rejects is converted to one it accepts.
+ *
+ * @param url Absolute image URL.
+ * @returns `data:image/jpeg;base64,<payload>`.
+ * @throws When the image is missing, not an image, or cannot be decoded.
+ */
+async function toDataUrl(url: string): Promise<string> {
+  const bytes = await fetchImage(url);
+
+  const jpeg = await sharp(bytes)
+    .rotate()
+    .resize({ width: MAX_IMAGE_WIDTH, withoutEnlargement: true })
+    .jpeg({ quality: JPEG_QUALITY })
+    .toBuffer();
+
+  return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
+}
+
+/**
+ * Strips a Markdown code fence around a JSON payload.
+ *
+ * @param content Raw model output.
+ * @returns The payload without fences.
+ */
+function unfence(content: string): string {
+  const trimmed = content.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  return fenced ? fenced[1] : trimmed;
+}
+
+/**
+ * Validates and converts an agent response into pipeline records.
+ *
+ * @param content Raw model output holding `{ "records": [...] }`.
+ * @returns Records in the pipeline's shape.
+ * @throws When the payload is not JSON or does not match the contract.
+ */
+export function parseAgentRecords(content: string): ExtractedRecord[] {
+  const text = unfence(content);
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    // A model can wrap the object in a sentence; take the outermost braces.
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    const slice = start === -1 || end <= start ? "" : text.slice(start, end + 1);
+
+    try {
+      payload = JSON.parse(slice);
+    } catch {
+      throw permanent(
+        `agent returned invalid JSON\n--- raw response ---\n${content.slice(0, 2000)}`,
+      );
+    }
+  }
+
+  const parsed = AgentResponseSchema.safeParse(payload);
+
+  if (!parsed.success) {
+    const issues = parsed.error.issues
+      .slice(0, 4)
+      .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
+      .join("; ");
+    throw permanent(
+      `agent returned the wrong shape (${issues})\n--- raw response ---\n${content.slice(0, 2000)}`,
+    );
+  }
+
+  return parsed.data.records.map((record, index) => {
+    const schedule = record.schedule;
+    const firstSlot = schedule?.slotsByDay
+      ? Object.values(schedule.slotsByDay)[0]?.[0]
+      : schedule?.slots?.[0];
+
+    return {
+      ...record,
+      schedule: schedule
+        ? schedule.date && firstSlot
+          ? {
+              days: [],
+              slots: [firstSlot],
+              oneOff: `${schedule.date}T${firstSlot.start}`,
+            }
+          : {
+              days: schedule.days,
+              ...(schedule.slots ? { slots: schedule.slots } : {}),
+              ...(schedule.slotsByDay ? { slotsByDay: schedule.slotsByDay } : {}),
+              ...(schedule.monthly ? { monthly: schedule.monthly } : {}),
+            }
+        : null,
+      sourceRef: record.sourceRef ?? `record-${index}`,
+      contact:
+        record.contact?.phone || record.contact?.email
+          ? {
+              ...(record.contact.phone ? { phone: record.contact.phone } : {}),
+              ...(record.contact.email ? { email: record.contact.email } : {}),
+            }
+          : undefined,
+    };
   });
 }
 
@@ -192,7 +326,7 @@ export async function extractWithAgent({
   config = agentConfigFromEnv() ?? undefined,
 }: AgentExtractionInput): Promise<ExtractionResult> {
   if (!config) {
-    throw new Error(
+    throw permanent(
       "agent extraction is not configured: set WM_AGENT_API_KEY, WM_AGENT_MODEL and optionally WM_AGENT_BASE_URL (see .env.example)",
     );
   }
@@ -237,36 +371,53 @@ export async function extractWithAgent({
 
   if (!response.ok) {
     const body = (await response.text()).slice(0, 500);
-    throw new Error(`agent request failed: ${response.status} ${body}`);
+    throw permanent(`agent request failed: ${response.status} ${body}`);
   }
 
   const payload = (await response.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
+    usage?: RawUsage;
   };
   const content = payload.choices?.[0]?.message?.content;
-  if (!content) throw new Error("agent returned an empty response");
+  if (!content) throw permanent("agent returned an empty response");
 
-  const payloadJson: unknown = JSON.parse(content);
-  const parsed = AgentResponseSchema.safeParse(payloadJson);
+  const usage = toTokenUsage(payload.usage);
 
-  if (!parsed.success) {
-    const issues = parsed.error.issues
-      .slice(0, 4)
-      .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
-      .join("; ");
-    throw new Error(
-      `agent returned the wrong shape (${issues})\n--- raw response ---\n${content.slice(0, 2000)}`,
-    );
-  }
+  return {
+    records: parseAgentRecords(content),
+    skipped: [],
+    ...(usage ? { usage } : {}),
+  };
+}
 
-  const records: ExtractedRecord[] = parsed.data.records.map((record, index) => ({
-    ...record,
-    sourceRef: record.sourceRef ?? `record-${index}`,
-    contact:
-      record.contact?.phone || record.contact?.email ? record.contact : undefined,
-  }));
+export interface RawUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  prompt_cache_hit_tokens?: number;
+  prompt_cache_miss_tokens?: number;
+  prompt_tokens_details?: { cached_tokens?: number };
+}
 
-  return { records, skipped: [] };
+/**
+ * Normalises the provider's usage block.
+ *
+ * @param raw Usage block from the chat response.
+ * @returns Token counts, or undefined when the provider sent none.
+ */
+export function toTokenUsage(raw: RawUsage | undefined): TokenUsage | undefined {
+  if (!raw) return undefined;
+
+  const promptTokens = raw.prompt_tokens ?? 0;
+  const completionTokens = raw.completion_tokens ?? 0;
+  if (promptTokens === 0 && completionTokens === 0) return undefined;
+
+  return {
+    promptTokens,
+    completionTokens,
+    cacheHitTokens:
+      raw.prompt_cache_hit_tokens ?? raw.prompt_tokens_details?.cached_tokens ?? 0,
+    cacheMissTokens: raw.prompt_cache_miss_tokens ?? 0,
+  };
 }
 
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentConfigFromEnv, buildUserContent } from "./agent";
+import { agentConfigFromEnv, buildUserContent, parseAgentRecords, toTokenUsage } from "./agent";
+import { isPermanent } from "./errors";
 
 test("treats a blank key as unconfigured", () => {
   const original = process.env.WM_AGENT_API_KEY;
@@ -56,4 +57,95 @@ test("keeps every image in order", () => {
     content[2].type === "image_url" ? content[2].image_url.url : null,
     "data:image/png;base64,BBB",
   );
+});
+
+test("turns a printed date into a one-off session", () => {
+  const records = parseAgentRecords(
+    JSON.stringify({
+      records: [
+        {
+          title: "Paediatric First Aid",
+          venueName: "Tipton College",
+          postcode: "DY4 7NR",
+          schedule: {
+            days: [],
+            slots: [{ start: "17:00", end: "19:30" }],
+            date: "2027-01-12",
+          },
+        },
+      ],
+    }),
+  );
+
+  assert.equal(records.length, 1);
+  assert.deepEqual(records[0].schedule, {
+    days: [],
+    slots: [{ start: "17:00", end: "19:30" }],
+    oneOff: "2027-01-12T17:00",
+  });
+});
+
+test("accepts JSON wrapped in a code fence", () => {
+  const records = parseAgentRecords(
+    '```json\n{"records":[{"title":"Baby Club","venueName":"Hub"}]}\n```',
+  );
+
+  assert.equal(records[0].title, "Baby Club");
+  assert.equal(records[0].schedule, null);
+});
+
+test("maps a monthly rule onto the schedule model", () => {
+  const records = parseAgentRecords(
+    JSON.stringify({
+      records: [
+        {
+          title: "Parakeet Playgroup - Monthly",
+          venueName: "St Hilda's Community Room",
+          postcode: "B67 5NQ",
+          schedule: {
+            days: [],
+            slots: [{ start: "09:30", end: "11:15" }],
+            monthly: { nth: 2, weekday: "FR" },
+          },
+        },
+      ],
+    }),
+  );
+
+  const schedule = records[0].schedule;
+  assert.deepEqual(schedule, {
+    days: [],
+    slots: [{ start: "09:30", end: "11:15" }],
+    monthly: { nth: 2, weekday: "FR" },
+  });
+});
+
+test("marks invalid agent output as a permanent failure", () => {
+  for (const content of ["not json", '{"records":[{"title":1}]}']) {
+    try {
+      parseAgentRecords(content);
+      assert.fail("expected an error");
+    } catch (error) {
+      assert.equal(isPermanent(error), true);
+    }
+  }
+});
+
+test("normalises the provider's usage block", () => {
+  assert.deepEqual(
+    toTokenUsage({
+      prompt_tokens: 100,
+      completion_tokens: 20,
+      prompt_cache_hit_tokens: 40,
+      prompt_cache_miss_tokens: 60,
+    }),
+    {
+      promptTokens: 100,
+      completionTokens: 20,
+      cacheHitTokens: 40,
+      cacheMissTokens: 60,
+    },
+  );
+
+  assert.equal(toTokenUsage(undefined), undefined);
 });

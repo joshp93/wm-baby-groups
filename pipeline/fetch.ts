@@ -8,6 +8,7 @@ import {
   USER_AGENT,
 } from "./config";
 import { loadRobots, type RobotsRules } from "./robots";
+import { permanent } from "./errors";
 
 export interface FetchedDocument {
   url: string;
@@ -95,7 +96,7 @@ export async function fetchDocument(
   if (respectRobots) {
     const rules = await robotsFor(origin);
     if (!rules.canFetch(`${parsed.pathname}${parsed.search}`)) {
-      throw new Error(`robots.txt disallows ${parsed.pathname} on ${origin}`);
+      throw permanent(`robots.txt disallows ${parsed.pathname} on ${origin}`);
     }
   }
 

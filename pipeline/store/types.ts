@@ -1,4 +1,5 @@
 import type { Listing } from "../../lib/schema";
+import type { TokenUsage } from "../extract/types";
 
 export type ReviewStatus = "pending" | "approved" | "rejected";
 
@@ -48,6 +49,12 @@ export interface RunDiff {
     flagged: number;
     rejected: number;
   };
+  /** Model tokens spent on this source, when an agent was used. */
+  usage?: TokenUsage;
+  /** Estimated model cost in US dollars. */
+  costUsd?: number;
+  /** Wall-clock time the source run took. */
+  durationMs?: number;
 }
 
 export interface VerificationSummary {

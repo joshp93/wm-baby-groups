@@ -1,10 +1,12 @@
 import { chromium } from "playwright-core";
 import type { SourceConfig } from "../sources";
-import { parseChangesDialog } from "./changes-dialog";
+import { hasPostcode, parseChangesDialog } from "./changes-dialog";
 import type { ExtractionResult, ExtractedRecord, SkippedRow } from "./types";
 
 const ROW = "tr.slct-row";
 const DIALOG = '[role="dialog"], .modal, .offcanvas';
+const DIALOG_TIMEOUT_MS = 10_000;
+const DIALOG_POLL_MS = 100;
 
 interface Options {
   /** Stop after this many rows, for probes. */
@@ -12,44 +14,62 @@ interface Options {
 }
 
 /**
- * Opens the first dialog that looks like a course detail panel.
+ * Waits for the detail panel for a specific row and returns its text.
  *
- * The page renders several dialog containers, most of them empty, so the text
- * is used to pick the right one.
+ * The page reuses one panel and refills it after a row click, so between clicks
+ * it still holds the previous row's details. A panel is only accepted once it
+ * carries the row's own title and its header block has finished rendering.
  *
  * @param page Playwright page.
+ * @param title Session title taken from the row.
  * @returns Dialog text, or an empty string.
  */
-async function readDialog(page: import("playwright-core").Page): Promise<string> {
-  const dialogs = page.locator(DIALOG);
-  const count = await dialogs.count();
+async function readDialog(
+  page: import("playwright-core").Page,
+  title: string,
+): Promise<string> {
+  const deadline = Date.now() + DIALOG_TIMEOUT_MS;
 
-  for (let index = 0; index < count; index += 1) {
-    const text = await dialogs.nth(index).innerText().catch(() => "");
-    if (text.includes("Course Details")) return text.trim();
+  do {
+    const dialogs = page.locator(`${DIALOG}:visible`);
+    const count = await dialogs.count();
+
+    for (let index = 0; index < count; index += 1) {
+      const raw = await dialogs.nth(index).innerText().catch(() => "");
+      // The panel mixes regular and non-breaking spaces between runs, so both
+      // sides are flattened before matching.
+      const text = raw.replace(/\s+/g, " ").trim();
+      if (
+        text.includes("Course Details") &&
+        text.includes(title) &&
+        (/Available to /i.test(text) || hasPostcode(text))
+      ) {
+        return text;
+      }
+    }
+
+    await page.waitForTimeout(DIALOG_POLL_MS);
+  } while (Date.now() < deadline);
+
+  if (process.env.WM_DIALOG_DEBUG) {
+    const texts = await page.locator(`${DIALOG}:visible`).allInnerTexts();
+    console.log(
+      `  dialog debug: expected ${JSON.stringify(title.slice(0, 40))}; visible: ` +
+        texts.map((t) => JSON.stringify(t.replace(/\s+/g, " ").slice(0, 60))).join(" | "),
+    );
   }
 
   return "";
 }
 
 /**
- * Closes the open dialog and waits for the backdrop to go.
+ * Strips the leading day and date from a row, leaving the session title.
  *
- * @param page Playwright page.
+ * @param rowText Row text, e.g. `12 Tue Paediatric First Aid Awareness`.
+ * @returns The title, e.g. `Paediatric First Aid Awareness`.
  */
-async function closeDialog(page: import("playwright-core").Page): Promise<void> {
-  await page.keyboard.press("Escape").catch(() => {});
-  await page.waitForTimeout(350);
-
-  const open = await page.locator(`${DIALOG}:visible`).count();
-  if (open > 0) {
-    await page
-      .locator('button:has-text("Close"), button.btn-close')
-      .first()
-      .click({ timeout: 2000 })
-      .catch(() => {});
-    await page.waitForTimeout(300);
-  }
+function titleFromRow(rowText: string): string {
+  return rowText.replace(/^\d{1,2}\s+[A-Za-z]{3}\s+/, "").trim();
 }
 
 /**
@@ -104,17 +124,34 @@ export async function extractSandwellChanges(
     for (let index = 0; index < limit; index += 1) {
       const row = page.locator(ROW).nth(index);
       const rowText = (await row.innerText()).replace(/\s+/g, " ").trim();
+      const title = titleFromRow(rowText);
 
-      await row.click();
-      await page.waitForTimeout(500);
+      let dialogText = "";
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        await row.click();
+        dialogText = await readDialog(page, title);
+        if (dialogText) break;
+      }
 
-      const dialogText = await readDialog(page);
-      await closeDialog(page);
+      // The portal queues a server round trip per click; giving it a moment
+      // before the next one keeps the panel in step with the table.
+      await page.waitForTimeout(350);
 
       if (!dialogText) {
         skipped.push({
           sourceRef: `${source.id}#${index}`,
           reason: "no detail dialog",
+          detail: rowText,
+        });
+        continue;
+      }
+
+      // Online sessions print no venue or postcode; they need their own view
+      // before they can be published as map records.
+      if (!hasPostcode(dialogText)) {
+        skipped.push({
+          sourceRef: `${source.id}#${index}`,
+          reason: "online session, no venue postcode",
           detail: rowText,
         });
         continue;

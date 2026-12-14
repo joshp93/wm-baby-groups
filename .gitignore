@@ -71,6 +71,10 @@ next-env.d.ts
 /functions/node_modules/
 /functions/lib/
 /functions/src/schema.ts
+/functions/src/publication.ts
+/functions/src/identity.ts
+/functions/src/schedule-build.ts
+/functions/src/tags.ts
 
 
 # generated snapshot served locally

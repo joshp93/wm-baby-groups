@@ -1,5 +1,6 @@
 import { MapApp } from "@/components/map-app";
 import { kmlUrl } from "@/lib/snapshot-format";
+import Link from "next/link";
 
 /**
  * Page shell: a fixed header above the full-height map application.
@@ -44,6 +45,12 @@ export default function Home() {
         </span>
 
         <nav className="ml-auto flex shrink-0 items-center gap-2">
+          <Link
+            href="/submit"
+            className="hidden rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50 sm:inline-flex"
+          >
+            Suggest a group
+          </Link>
           <a
             href={kmlUrl()}
             download="west-midlands-baby-groups.kml"

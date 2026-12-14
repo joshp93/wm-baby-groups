@@ -1,11 +1,24 @@
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
+import { createHash } from "node:crypto";
 import { setGlobalOptions } from "firebase-functions/v2";
 import { HttpsError, onCall, type CallableRequest } from "firebase-functions/v2/https";
 import { z } from "zod";
 import { isAdminEmail } from "./admins";
+import { listingIdFor } from "./identity";
+import { decidePublication, boroughFromDistrict } from "./publication";
 import { diffEditable, mergeOverrides } from "./records";
-import { ListingSchema, type Listing } from "./schema";
+import { buildMonthlySchedule, buildOneOffSchedule, buildSchedule } from "./schedule-build";
+import { sourceIdFromName } from "./sources";
+import {
+  BOROUGHS,
+  ListingSchema,
+  POSTCODE_REGEX,
+  TIME_PATTERN,
+  WEEKDAY_CODES,
+  type Listing,
+} from "./schema";
+import { TAGS } from "./tags";
 
 initializeApp();
 setGlobalOptions({ region: "europe-west2", maxInstances: 5 });
@@ -88,16 +101,21 @@ export const queue = onCall(async (request) => {
 
   const input = z
     .object({
-      status: z.enum(STATUSES).default("needs_review"),
+      status: z
+        .union([z.enum(STATUSES), z.literal("all")])
+        .default("needs_review"),
       limit: z.number().int().min(1).max(500).default(200),
     })
     .parse(request.data ?? {});
 
-  const snapshot = await db
-    .collection("listings")
-    .where("listing.status", "==", input.status)
-    .limit(input.limit)
-    .get();
+  const collection = db.collection("listings");
+  const snapshot =
+    input.status === "all"
+      ? await collection.limit(input.limit).get()
+      : await collection
+          .where("listing.status", "==", input.status)
+          .limit(input.limit)
+          .get();
 
   const records = snapshot.docs
     .map((document) => document.data() as StoredListing)
@@ -195,6 +213,7 @@ export const review = onCall(async (request) => {
       ...record.listing,
       status,
       flagged: input.decision === "reopen" ? record.listing.flagged : false,
+      ...(status === "needs_review" ? {} : { reviewReasons: [] }),
     },
     review: {
       status:
@@ -238,4 +257,594 @@ export const remove = onCall(async (request) => {
   await audit(actor, "delete", record.id, record.listing, null, input.note);
 
   return { deleted: record.id };
+});
+
+const SourceInputSchema = z.object({
+  id: z
+    .string()
+    .regex(/^[a-z0-9-]{2,48}$/, "use lowercase letters, digits and dashes")
+    .optional(),
+  name: z.string().min(2).max(120),
+  url: z
+    .string()
+    .url()
+    .refine((value) => /^https?:\/\//.test(value), "must be http or https"),
+  description: z.string().max(1000).default(""),
+  enabled: z.boolean().default(true),
+  borough: z.enum(BOROUGHS).optional(),
+});
+
+/**
+ * Lists every data source, disabled ones included.
+ */
+export const listSources = onCall(async (request) => {
+  await requireAdmin(request);
+
+  const snapshot = await db.collection("sources").orderBy("name").get();
+  return {
+    sources: snapshot.docs.map((document) => ({
+      id: document.id,
+      ...document.data(),
+    })),
+  };
+});
+
+/**
+ * Creates or updates a data source.
+ *
+ * New sources are read by the browser agent, which is why only the URL and the
+ * description are required. Existing sources keep their internal extractor.
+ */
+export const saveSource = onCall(async (request) => {
+  const actor = await requireAdmin(request);
+  const input = SourceInputSchema.parse(request.data ?? {});
+
+  const reference = input.id
+    ? db.doc(`sources/${input.id}`)
+    : db.collection("sources").doc(sourceIdFromName(input.name));
+
+  if (!reference.id) {
+    throw new HttpsError("invalid-argument", "name must contain a letter or digit");
+  }
+
+  const snapshot = await reference.get();
+  const before = snapshot.exists ? snapshot.data() : null;
+  const now = new Date().toISOString();
+
+  const next = {
+    ...(before ?? {}),
+    name: input.name,
+    url: input.url,
+    description: input.description,
+    enabled: input.enabled,
+    ...(input.borough ? { borough: input.borough } : {}),
+    ...(before
+      ? {}
+      : {
+          type: "directory",
+          extractor: "browser-agent",
+          createdAt: now,
+        }),
+    updatedAt: now,
+    updatedBy: actor,
+  };
+
+  await reference.set(next);
+  await audit(
+    actor,
+    before ? "source.save" : "source.create",
+    reference.id,
+    before,
+    next,
+  );
+
+  return { id: reference.id, source: next };
+});
+
+/**
+ * Removes a source. The records it produced stay until they expire.
+ */
+export const removeSource = onCall(async (request) => {
+  const actor = await requireAdmin(request);
+  const { id } = z.object({ id: z.string().min(1) }).parse(request.data ?? {});
+
+  const reference = db.doc(`sources/${id}`);
+  const snapshot = await reference.get();
+  if (!snapshot.exists) throw new HttpsError("not-found", "source not found");
+
+  await reference.delete();
+  await audit(actor, "source.delete", id, snapshot.data(), null);
+
+  return { deleted: id };
+});
+
+/**
+ * Returns the most recent runs for the admin dashboard.
+ */
+export const recentRuns = onCall(async (request) => {
+  await requireAdmin(request);
+
+  const snapshot = await db
+    .collection("runs")
+    .orderBy("generatedAt", "desc")
+    .limit(20)
+    .get();
+
+  return { runs: snapshot.docs.map((document) => document.data()) };
+});
+
+let tokenCache: { token: string; expiresAt: number } | null = null;
+
+/**
+ * Returns an access token for the function's service account.
+ *
+ * @returns OAuth token from the metadata server.
+ */
+async function metadataToken(): Promise<string> {
+  if (tokenCache && Date.now() < tokenCache.expiresAt) return tokenCache.token;
+
+  const response = await fetch(
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+    { headers: { "Metadata-Flavor": "Google" }, signal: AbortSignal.timeout(5_000) },
+  );
+
+  if (!response.ok) {
+    throw new HttpsError(
+      "failed-precondition",
+      "no service account token; manual runs only work in the deployed function",
+    );
+  }
+
+  const payload = (await response.json()) as {
+    access_token: string;
+    expires_in: number;
+  };
+
+  tokenCache = {
+    token: payload.access_token,
+    expiresAt: Date.now() + (payload.expires_in - 60) * 1000,
+  };
+
+  return payload.access_token;
+}
+
+/**
+ * Starts a pipeline run now, for every enabled source or just one.
+ */
+export const triggerRun = onCall(async (request) => {
+  const actor = await requireAdmin(request);
+  const input = z
+    .object({ sourceId: z.string().min(1).max(48).optional() })
+    .parse(request.data ?? {});
+
+  const project = process.env.GCLOUD_PROJECT ?? "wm-baby-groups";
+  const region = process.env.WM_RUN_REGION ?? "europe-west2";
+  const job = process.env.WM_RUN_JOB ?? "wm-baby-groups-pipeline";
+
+  const body = input.sourceId
+    ? {
+        overrides: {
+          containerOverrides: [
+            { env: [{ name: "WM_SOURCES", value: input.sourceId }] },
+          ],
+        },
+      }
+    : {};
+
+  const response = await fetch(
+    `https://${region}-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/${project}/jobs/${job}:run`,
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${await metadataToken()}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
+    },
+  );
+
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 300);
+    throw new HttpsError("internal", `could not start the run: ${response.status} ${detail}`);
+  }
+
+  const execution = (await response.json()) as {
+    metadata?: { name?: string };
+  };
+  const name = execution.metadata?.name ?? "";
+
+  await audit(actor, "run.trigger", input.sourceId ?? "all", null, name);
+
+  return { execution: name, sourceId: input.sourceId ?? null };
+});
+
+const SlotSchema = z.object({
+  start: z.string().regex(TIME_PATTERN),
+  end: z.string().regex(TIME_PATTERN),
+});
+
+const CreateListingSchema = z.object({
+  submissionId: z.string().min(1).optional(),
+  title: z.string().min(1).max(200),
+  description: z.string().max(4000).default(""),
+  venueName: z.string().min(1).max(160),
+  addressLines: z.array(z.string().min(1)).default([]),
+  postcode: z.string().regex(POSTCODE_REGEX),
+  schedule: z
+    .union([
+      z.object({
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        start: z.string().regex(TIME_PATTERN),
+        end: z.string().regex(TIME_PATTERN),
+      }),
+      z.object({
+        days: z.array(z.enum(WEEKDAY_CODES)).min(1),
+        slots: z.array(SlotSchema).min(1),
+        termTimeOnly: z.boolean().default(false),
+      }),
+      z.object({
+        monthly: z.object({
+          start: z.string().regex(TIME_PATTERN),
+          end: z.string().regex(TIME_PATTERN),
+          nth: z.number().int().min(1).max(5).optional(),
+          weekday: z.enum(WEEKDAY_CODES).optional(),
+          day: z.number().int().min(1).max(31).optional(),
+          termTimeOnly: z.boolean().default(false),
+        }),
+      }),
+    ])
+    .nullable()
+    .default(null),
+  ages: z
+    .object({
+      minMonths: z.number().int().min(0).max(300),
+      maxMonths: z.number().int().min(0).max(300),
+    })
+    .nullable()
+    .default(null),
+  price: z
+    .object({ label: z.string().min(1), isFree: z.boolean() })
+    .default({ label: "Not stated", isFree: false }),
+  tags: z.array(z.string()).default([]),
+  contact: z
+    .object({
+      phone: z.string().min(6).optional(),
+      email: z.string().email().optional(),
+    })
+    .optional(),
+  bookingUrl: z.string().url().optional(),
+  sourceUrl: z.string().url(),
+  sourceName: z.string().min(1).max(120).default("Manual entry"),
+});
+
+interface GeoResult {
+  lat: number;
+  lng: number;
+  district: string;
+}
+
+/**
+ * Resolves a postcode to coordinates and its district.
+ *
+ * @param postcode UK postcode.
+ * @returns Coordinates and district, or null when it does not resolve.
+ */
+async function geocode(postcode: string): Promise<GeoResult | null> {
+  const response = await fetch(
+    `https://api.postcodes.io/postcodes/${encodeURIComponent(postcode.replace(/\s+/g, ""))}`,
+    { signal: AbortSignal.timeout(10_000) },
+  );
+  if (!response.ok) return null;
+
+  const payload = (await response.json()) as {
+    result?: { latitude: number; longitude: number; admin_district: string };
+  };
+  if (!payload.result) return null;
+
+  return {
+    lat: payload.result.latitude,
+    lng: payload.result.longitude,
+    district: payload.result.admin_district,
+  };
+}
+
+/**
+ * Length of a time range in minutes.
+ *
+ * @param start `HH:MM`.
+ * @param end `HH:MM`.
+ * @returns Positive minutes, defaulting to an hour.
+ */
+function minutesBetween(start: string, end: string): number {
+  const minutes = (value: string) => {
+    const [hours, mins] = value.split(":").map(Number);
+    return hours * 60 + mins;
+  };
+  const duration = minutes(end) - minutes(start);
+  return duration > 0 ? duration : 60;
+}
+
+/**
+ * Creates a record from the admin form, applying the same publication gate as
+ * the pipeline.
+ */
+export const createListing = onCall(async (request) => {
+  const actor = await requireAdmin(request);
+  const input = CreateListingSchema.parse(request.data ?? {});
+
+  const unknownTags = input.tags.filter((tag) => !(tag in TAGS));
+  if (unknownTags.length > 0) {
+    throw new HttpsError(
+      "invalid-argument",
+      `unknown tag(s): ${unknownTags.join(", ")}`,
+    );
+  }
+
+  const geo = await geocode(input.postcode);
+  if (!geo) {
+    throw new HttpsError(
+      "invalid-argument",
+      `postcode ${input.postcode} did not resolve; check it and try again`,
+    );
+  }
+
+  const borough = boroughFromDistrict(geo.district);
+  if (!borough) {
+    throw new HttpsError(
+      "invalid-argument",
+      `${input.postcode} is outside the seven boroughs (${geo.district})`,
+    );
+  }
+
+  const schedule = input.schedule
+    ? "date" in input.schedule
+      ? buildOneOffSchedule(
+          `${input.schedule.date}T${input.schedule.start}`,
+          minutesBetween(input.schedule.start, input.schedule.end),
+        )
+      : "monthly" in input.schedule
+        ? buildMonthlySchedule(input.schedule.monthly)
+        : buildSchedule({
+            days: input.schedule.days,
+            slots: input.schedule.slots,
+            termTimeOnly: input.schedule.termTimeOnly,
+          })
+    : null;
+
+  if (input.schedule && !schedule) {
+    throw new HttpsError("invalid-argument", "the times are not usable");
+  }
+
+  const decision = decidePublication({
+    hasSchedule: Boolean(schedule),
+    hasContact: Boolean(input.contact?.phone || input.contact?.email),
+    geo,
+    availability: "public",
+    schemaValid: true,
+    locationPrecision: input.addressLines.length > 0 ? "address" : "postcode",
+    hasAgeRange: Boolean(input.ages),
+  });
+
+  const now = new Date().toISOString();
+  const today = now.slice(0, 10);
+
+  const firstStart =
+    schedule && input.schedule
+      ? "date" in input.schedule
+        ? input.schedule.start
+        : "monthly" in input.schedule
+          ? input.schedule.monthly.start
+          : [...input.schedule.slots].sort((a, b) => a.start.localeCompare(b.start))[0]
+              .start
+      : null;
+
+  const id =
+    schedule && input.schedule && firstStart
+      ? listingIdFor({
+          venueName: input.venueName,
+          postcode: input.postcode,
+          title: input.title,
+          days:
+            "date" in input.schedule || "monthly" in input.schedule
+              ? []
+              : input.schedule.days,
+          start: firstStart,
+          ...("date" in input.schedule ? { date: input.schedule.date } : {}),
+          ...("monthly" in input.schedule
+            ? { recurrence: schedule.rrule ?? "" }
+            : {}),
+        })
+      : createHash("sha1")
+          .update(`manual|${input.venueName}|${input.postcode}|${input.title}`)
+          .digest("hex")
+          .slice(0, 16);
+
+  const listing = ListingSchema.safeParse({
+    id,
+    kind: "session",
+    title: input.title,
+    description: input.description,
+    schedule,
+    venue: {
+      name: input.venueName,
+      addressLines:
+        input.addressLines.length > 0 ? input.addressLines : [input.postcode],
+      postcode: input.postcode,
+      borough,
+      lat: geo.lat,
+      lng: geo.lng,
+    },
+    price: input.price,
+    ...(input.bookingUrl ? { bookingUrl: input.bookingUrl } : {}),
+    sourceUrl: input.sourceUrl,
+    sourceName: input.sourceName,
+    ...(input.contact ? { contact: input.contact } : {}),
+    tags: input.tags,
+    ages: input.ages,
+    status: decision.status,
+    locationPrecision: input.addressLines.length > 0 ? "address" : "postcode",
+    flagged: decision.flagged,
+    ...(decision.flagReasons.length > 0
+      ? { flagReasons: decision.flagReasons }
+      : {}),
+    ...(decision.reviewReasons.length > 0
+      ? { reviewReasons: decision.reviewReasons }
+      : {}),
+    lastVerifiedAt: today,
+  });
+
+  if (!listing.success) {
+    throw new HttpsError(
+      "invalid-argument",
+      listing.error.issues
+        .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+        .join("; "),
+    );
+  }
+
+  const record = {
+    id,
+    sourceId: "manual",
+    listing: listing.data,
+    firstSeenAt: now,
+    lastSeenAt: now,
+    lastRunId: "manual",
+    missCount: 0,
+    review: { status: "approved", by: actor, at: now },
+    updatedAt: now,
+  };
+
+  await db.doc(`listings/${id}`).set(record);
+  await audit(actor, "create", id, null, listing.data);
+
+  if (input.submissionId) {
+    await db.doc(`submissions/${input.submissionId}`).set(
+      { status: "converted", listingId: id, resolvedBy: actor, resolvedAt: now },
+      { merge: true },
+    );
+  }
+
+  return { id, status: decision.status, reviewReasons: decision.reviewReasons };
+});
+
+const SubmissionSchema = z.object({
+  title: z.string().min(3).max(160),
+  description: z.string().min(10).max(2000),
+  datesTimes: z.string().min(3).max(500),
+  webLink: z.string().url().or(z.literal("")).default(""),
+  tags: z.array(z.string()).max(6).default([]),
+  /** Honeypot: real people leave this empty. */
+  website: z.string().max(0).optional(),
+});
+
+/**
+ * Applies a simple per-IP limit to public submissions.
+ *
+ * @param key Hashed client address.
+ * @throws When the caller has already made five submissions this hour.
+ */
+async function enforceRateLimit(key: string): Promise<void> {
+  const reference = db.doc(`submissionRate/${key}`);
+  const now = Date.now();
+
+  await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(reference);
+    const windowStart = (snapshot.data()?.windowStart as number | undefined) ?? 0;
+    const count = (snapshot.data()?.count as number | undefined) ?? 0;
+
+    if (now - windowStart > 3_600_000) {
+      transaction.set(reference, { windowStart: now, count: 1 });
+      return;
+    }
+
+    if (count >= 5) {
+      throw new HttpsError(
+        "resource-exhausted",
+        "too many suggestions from here; try again later",
+      );
+    }
+
+    transaction.set(reference, { windowStart, count: count + 1 });
+  });
+}
+
+/**
+ * Accepts a suggestion from the public form. Anonymous by design; every
+ * submission waits for review before it can become a listing.
+ */
+export const submitListing = onCall(async (request) => {
+  const input = SubmissionSchema.parse(request.data ?? {});
+
+  // A filled honeypot is a bot: accept quietly and store nothing.
+  if (input.website) return { id: "ignored" };
+
+  const unknownTags = input.tags.filter((tag) => !(tag in TAGS));
+  if (unknownTags.length > 0) {
+    throw new HttpsError(
+      "invalid-argument",
+      `unknown tag(s): ${unknownTags.join(", ")}`,
+    );
+  }
+
+  const ip = request.rawRequest.ip ?? "unknown";
+  await enforceRateLimit(createHash("sha256").update(ip).digest("hex").slice(0, 24));
+
+  const reference = db.collection("submissions").doc();
+  const now = new Date().toISOString();
+
+  await reference.set({
+    title: input.title,
+    description: input.description,
+    datesTimes: input.datesTimes,
+    webLink: input.webLink || null,
+    tags: input.tags,
+    status: "pending",
+    createdAt: now,
+  });
+
+  return { id: reference.id };
+});
+
+/**
+ * Lists suggestions waiting for a decision.
+ */
+export const listSubmissions = onCall(async (request) => {
+  await requireAdmin(request);
+
+  const snapshot = await db
+    .collection("submissions")
+    .where("status", "==", "pending")
+    .limit(200)
+    .get();
+
+  const submissions = snapshot.docs
+    .map((document) => ({ id: document.id, ...document.data() }))
+    .sort((a, b) =>
+      String((b as { createdAt?: string }).createdAt ?? "").localeCompare(
+        String((a as { createdAt?: string }).createdAt ?? ""),
+      ),
+    );
+
+  return { submissions };
+});
+
+/**
+ * Dismisses a suggestion without creating a record.
+ */
+export const dismissSubmission = onCall(async (request) => {
+  const actor = await requireAdmin(request);
+  const { id } = z.object({ id: z.string().min(1) }).parse(request.data ?? {});
+
+  const reference = db.doc(`submissions/${id}`);
+  const snapshot = await reference.get();
+  if (!snapshot.exists) throw new HttpsError("not-found", "submission not found");
+
+  await reference.set(
+    { status: "rejected", resolvedBy: actor, resolvedAt: new Date().toISOString() },
+    { merge: true },
+  );
+  await audit(actor, "submission.reject", id, snapshot.data(), null);
+
+  return { dismissed: id };
 });

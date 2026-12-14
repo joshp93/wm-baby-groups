@@ -126,13 +126,31 @@ test("a rejected record stays rejected", () => {
 test("an approved record stays published despite a failing gate", () => {
   const result = mergeListing({
     existing: stored({ review: { status: "approved" } }),
-    incoming: listing({ status: "needs_review" }),
+    incoming: listing({
+      status: "needs_review",
+      reviewReasons: ["no date or time, and no contact details"],
+    }),
     sourceId: "example-source",
     runId: "run-2",
     now: NOW,
   });
 
   assert.equal(result.stored.listing.status, "published");
+  assert.deepEqual(result.stored.listing.reviewReasons, []);
+});
+
+test("an undecided record carries the gate's review reasons", () => {
+  const reasons = ["no date or time, and no contact details"];
+  const result = mergeListing({
+    existing: stored({ listing: listing({ status: "needs_review" }) }),
+    incoming: listing({ status: "needs_review", reviewReasons: reasons }),
+    sourceId: "example-source",
+    runId: "run-2",
+    now: NOW,
+  });
+
+  assert.equal(result.stored.listing.status, "needs_review");
+  assert.deepEqual(result.stored.listing.reviewReasons, reasons);
 });
 
 test("an expired record comes back when seen again", () => {

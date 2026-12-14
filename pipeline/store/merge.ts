@@ -85,6 +85,10 @@ export function mergeListing(input: MergeInput): MergeResult {
     resolved.flagged = false;
   }
 
+  if (resolved.status === "published" || resolved.status === "rejected") {
+    resolved.reviewReasons = [];
+  }
+
   if (!existing) {
     return {
       stored: {

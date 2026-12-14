@@ -6,6 +6,7 @@ import type { SourceConfig } from "./sources";
 const SOURCE: SourceConfig = {
   id: "example",
   name: "Example Source",
+  description: "Example page",
   url: "https://example.org/services/",
   type: "image-flyer",
   extractor: "agent",
@@ -34,6 +35,8 @@ test("names every field the schema requires", () => {
 
 test("explains the nullable and alternative shapes", () => {
   assert.ok(RECORD_CONTRACT.includes("slotsByDay"));
+  assert.ok(RECORD_CONTRACT.includes('"date"'));
+  assert.ok(RECORD_CONTRACT.includes("48 months"));
   assert.ok(RECORD_CONTRACT.includes("null"));
   assert.ok(/never a string/i.test(RECORD_CONTRACT));
 });

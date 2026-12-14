@@ -2,19 +2,25 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ListingSchema, type Borough, type Listing } from "../lib/schema";
 import { agentConfigFromEnv, extractWithAgent } from "./agent";
+import { extractWithBrowserAgent } from "./agent-browser";
 import { loadEnvFile } from "./env";
 import { extractBirminghamForwardSteps } from "./extract/birmingham";
 import { extractImageFlyerSource } from "./extract/image-flyer";
+import { extractNewBeginnings } from "./extract/new-beginnings";
 import { extractSandwellChanges } from "./extract/sandwell-changes";
-import type { ExtractedRecord, SkippedRow } from "./extract/types";
+import type { ExtractedRecord, ExtractionResult, SkippedRow } from "./extract/types";
 import { fetchDocument, type FetchedDocument } from "./fetch";
 import { geocodePostcode, type GeoResult } from "./geocode";
 import { idFromSourceRef, listingIdFor } from "./identity";
 import { isSignificantDrop } from "./anomaly";
 import { boroughFromDistrict, decidePublication } from "./publication";
-import { buildOneOffSchedule, buildSchedule } from "../lib/schedule-build";
+import { buildMonthlySchedule, buildOneOffSchedule, buildSchedule } from "../lib/schedule-build";
 import { priceFor } from "./price";
-import { getSource, SOURCES, type SourceConfig } from "./sources";
+import { estimateCostUsd } from "./pricing";
+import { consolidateRecords } from "./consolidate";
+import { EXIT_PERMANENT, isPermanent } from "./errors";
+import type { SourceConfig } from "./sources";
+import { loadSource, loadSources } from "./source-store";
 import { createStore, resolveStoreConfig } from "./store";
 import { markMissing, mergeListing } from "./store/merge";
 import type { RunDiff } from "./store/types";
@@ -63,11 +69,6 @@ function parseArgs(argv: string[]): CliOptions {
       options.storeFile = argument.slice("--store-file=".length);
     } else if (argument.startsWith("--project=")) {
       options.project = argument.slice("--project=".length);
-    } else if (argument === "--list") {
-      for (const source of Object.values(SOURCES)) {
-        console.log(`${source.id} [${source.type}] enabled=${source.enabled}`);
-      }
-      process.exit(0);
     }
   }
 
@@ -98,15 +99,22 @@ async function extract(
   source: SourceConfig,
   html: string,
   options: CliOptions,
-): Promise<{ records: ExtractedRecord[]; skipped: SkippedRow[] }> {
+): Promise<ExtractionResult> {
   const mode =
     options.extractor === "default" ? source.extractor : options.extractor;
 
-  // Browser-driven sources need no model key, so they are routed first.
-  if (source.type === "browser") {
+  if (source.extractor === "browser-agent") {
+    return extractWithBrowserAgent({ source });
+  }
+
+  if (source.extractor === "sandwell-changes") {
     return extractSandwellChanges(source, {
       ...(options.pages ? { maxRows: options.pages } : {}),
     });
+  }
+
+  if (source.extractor === "newbeginnings-community") {
+    return extractNewBeginnings(source, html);
   }
 
   if (mode === "agent") {
@@ -177,6 +185,24 @@ function durationOf(slot: { start: string; end: string } | undefined): number {
   return duration > 0 ? duration : 60;
 }
 
+/** The directory stops at four years, so extracted ranges are capped there. */
+const MAX_AGE_MONTHS = 48;
+
+/**
+ * Caps an age range at the directory's four-year ceiling.
+ *
+ * @param ages Extracted range, or null.
+ * @returns The capped range, or null.
+ */
+function clampAges(
+  ages: { minMonths: number; maxMonths: number } | null,
+): { minMonths: number; maxMonths: number } | null {
+  if (!ages) return null;
+
+  const maxMonths = Math.min(ages.maxMonths, MAX_AGE_MONTHS);
+  return { minMonths: Math.min(ages.minMonths, maxMonths), maxMonths };
+}
+
 function buildListing(
   record: ExtractedRecord,
   source: SourceConfig,
@@ -187,20 +213,31 @@ function buildListing(
     record.schedule?.slotsByDay?.[record.schedule?.days[0] ?? ""]?.[0] ??
     record.schedule?.slots?.[0];
 
+  const monthly = record.schedule?.monthly;
   const schedule = record.schedule?.oneOff
     ? buildOneOffSchedule(record.schedule.oneOff, durationOf(firstSlot))
-    : record.schedule
-      ? buildSchedule({
-          days: record.schedule.days,
-          ...(record.schedule.slots ? { slots: record.schedule.slots } : {}),
-          ...(record.schedule.slotsByDay
-            ? { slotsByDay: record.schedule.slotsByDay }
-            : {}),
+    : monthly && firstSlot
+      ? buildMonthlySchedule({
+          start: firstSlot.start,
+          end: firstSlot.end,
+          ...(monthly.nth ? { nth: monthly.nth } : {}),
+          ...(monthly.weekday ? { weekday: monthly.weekday } : {}),
+          ...(monthly.day ? { day: monthly.day } : {}),
           termTimeOnly: record.termTimeOnly,
         })
-      : null;
+      : record.schedule
+        ? buildSchedule({
+            days: record.schedule.days,
+            ...(record.schedule.slots ? { slots: record.schedule.slots } : {}),
+            ...(record.schedule.slotsByDay
+              ? { slotsByDay: record.schedule.slotsByDay }
+              : {}),
+            termTimeOnly: record.termTimeOnly,
+          })
+        : null;
 
   const price = priceFor(record.price);
+  const ages = clampAges(record.ages);
 
   const listing: Listing = {
     id:
@@ -214,6 +251,7 @@ function buildListing(
             ...(record.schedule.oneOff
               ? { date: record.schedule.oneOff.slice(0, 10) }
               : {}),
+            ...(monthly && schedule?.rrule ? { recurrence: schedule.rrule } : {}),
           })
         : idFromSourceRef(record.sourceRef),
     kind: "session",
@@ -241,7 +279,7 @@ function buildListing(
       isFree: price.isFree,
       bookingUrl: record.bookingUrl,
     }),
-    ages: record.ages,
+    ages,
     status: "needs_review",
     locationPrecision: record.addressLines.length > 0 ? "address" : "postcode",
     lastVerifiedAt: new Date().toISOString().slice(0, 10),
@@ -257,7 +295,7 @@ function buildListing(
     availability: "public",
     schemaValid: true,
     locationPrecision: listing.locationPrecision ?? "postcode",
-    hasAgeRange: Boolean(record.ages),
+    hasAgeRange: Boolean(ages),
     extractorReview: record.needsReview ? record.reviewReasons : [],
   });
 
@@ -268,6 +306,9 @@ function buildListing(
       flagged: decision.flagged,
       ...(decision.flagReasons.length > 0
         ? { flagReasons: decision.flagReasons }
+        : {}),
+      ...(decision.reviewReasons.length > 0
+        ? { reviewReasons: decision.reviewReasons }
         : {}),
     },
     reviewReasons: decision.reviewReasons,
@@ -282,15 +323,27 @@ function buildListing(
 async function main(): Promise<void> {
   loadEnvFile();
   const options = parseArgs(process.argv.slice(2));
-  const source = getSource(options.source);
+  const storeConfig = resolveStoreConfig(options);
+
+  if (process.argv.includes("--list")) {
+    const sources = await loadSources(storeConfig.projectId);
+    for (const source of sources) {
+      console.log(
+        `${source.id.padEnd(34)} enabled=${String(source.enabled).padEnd(6)} ${source.extractor.padEnd(22)} ${source.url}`,
+      );
+    }
+    return;
+  }
+
+  // Built before the source lookup can touch Firestore: the store owns the
+  // settings call, and Firestore only accepts it once.
+  const store = createStore(storeConfig);
+  const source = await loadSource(storeConfig.projectId, options.source);
 
   if (!source) {
     console.error(`unknown source: ${options.source}`);
-    process.exit(1);
+    process.exit(EXIT_PERMANENT);
   }
-
-  const storeConfig = resolveStoreConfig(options);
-  const store = createStore(storeConfig);
   const startedAt = new Date().toISOString();
   const runId = `${source.id}-${startedAt.replace(/[:.]/g, "-")}`;
 
@@ -303,10 +356,22 @@ async function main(): Promise<void> {
       `${document.fromCache ? "(cache)" : "(fetched)"} ${document.sha256.slice(0, 8)}`,
   );
 
+  // An error page is not a source with no sessions; there is nothing to read
+  // and nothing to publish, so the source is skipped rather than failed.
+  if (document.status >= 400) {
+    console.log(`source      unavailable: HTTP ${document.status}, skipped`);
+    return;
+  }
+
   const extraction = await extract(source, document.body, options);
-  const records = options.limit
-    ? extraction.records.slice(0, options.limit)
+  const agentDriven =
+    source.extractor === "browser-agent" || source.extractor === "agent";
+  const consolidated = agentDriven
+    ? consolidateRecords(extraction.records)
     : extraction.records;
+  const records = options.limit
+    ? consolidated.slice(0, options.limit)
+    : consolidated;
 
   const previous = new Map(
     (await store.listBySource(source.id)).map((record) => [record.id, record]),
@@ -409,10 +474,15 @@ async function main(): Promise<void> {
   const previousRun = (await store.listRuns(50)).find(
     (run) => run.sourceId === source.id,
   );
+  // A section with no rows is legitimate between programmes, so it must not
+  // trip the drop guard; a page with rows that yielded nothing still should.
+  const nothingListed =
+    extraction.records.length === 0 && extraction.skipped.length === 0;
   // Probe runs are deliberately partial, so a small count is expected.
   const anomalous =
     !options.limit &&
     !options.pages &&
+    !nothingListed &&
     isSignificantDrop(previousRun?.counts.published ?? 0, published);
 
   const diff: RunDiff = {
@@ -433,6 +503,13 @@ async function main(): Promise<void> {
       flagged,
       rejected,
     },
+    ...(extraction.usage
+      ? {
+          usage: extraction.usage,
+          costUsd: estimateCostUsd(extraction.usage),
+        }
+      : {}),
+    durationMs: Date.now() - Date.parse(startedAt),
   };
 
   await store.saveRun(diff);
@@ -462,8 +539,23 @@ async function main(): Promise<void> {
       `-${missing.length} missing, ${expired.length} expired, ${unchanged} unchanged`,
   );
 
+  if (extraction.usage) {
+    console.log(
+      `cost        $${estimateCostUsd(extraction.usage).toFixed(4)} ` +
+        `(${extraction.usage.promptTokens} in / ${extraction.usage.completionTokens} out)`,
+    );
+  }
+
+  if (typeof diff.durationMs === "number") {
+    console.log(`took        ${(diff.durationMs / 1000).toFixed(1)}s`);
+  }
+
   if (options.limit) {
     console.log("            --limit set: skipped the missing/expiry pass");
+  }
+
+  if (nothingListed) {
+    console.log("            nothing listed this run: anomaly check skipped");
   }
 
   for (const [reason, count] of Object.entries(reviewReasons)) {
@@ -481,13 +573,13 @@ async function main(): Promise<void> {
     console.error(
       `anomaly: published count fell from ${previousRun?.counts.published} to ${published}`,
     );
-    process.exitCode = 1;
+    process.exitCode = EXIT_PERMANENT;
   }
 }
 
 main().catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : error);
-  process.exit(1);
+  process.exitCode = isPermanent(error) ? EXIT_PERMANENT : 1;
 });
 
 

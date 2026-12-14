@@ -161,6 +161,8 @@ export const ListingSchema = z
     locationPrecision: LocationPrecisionSchema.optional(),
     flagged: z.boolean().optional(),
     flagReasons: z.array(z.string()).optional(),
+    /** Why the record is waiting for review; cleared once a decision is made. */
+    reviewReasons: z.array(z.string()).optional(),
     /** ISO date, `yyyy-mm-dd`. */
     lastVerifiedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   })

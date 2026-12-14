@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseAges, parseChangesDialog } from "./changes-dialog";
+import {
+  hasPostcode,
+  parseAges,
+  parseChangesDialog,
+  parseTimeRange,
+} from "./changes-dialog";
 
 const DIALOG = `Course Details
                                 
@@ -29,6 +34,53 @@ test("parses a real dialog", () => {
 
 test("rejects a dialog with no date, time or postcode", () => {
   assert.equal(parseChangesDialog("Course Details\nSomething\nBook a place"), null);
+});
+
+test("reads 24-hour, 12-hour and am/pm-less times", () => {
+  const range = (text: string) => {
+    const parsed = parseTimeRange(text);
+    return parsed ? `${parsed.start}-${parsed.end}` : null;
+  };
+
+  assert.equal(range("Friday 13:15 - 14:00Available to Sandwell"), "13:15-14:00");
+  assert.equal(range("Sunday 3:30pm - 4:15pm Available"), "15:30-16:15");
+  assert.equal(range("Wednesday 5pm - 7:30pmAvailable"), "17:00-19:30");
+  assert.equal(range("Saturday 1 - 2pm"), "13:00-14:00");
+  assert.equal(range("Wednesday 11 - 12noon"), "11:00-12:00");
+  assert.equal(range("Monday 12 - 1pm"), "12:00-13:00");
+  assert.equal(range("Thursday 6pm - 8pm"), "18:00-20:00");
+  assert.equal(range("no times here"), null);
+});
+
+test("ignores age ranges that look like clock times", () => {
+  const range = (text: string) => {
+    const parsed = parseTimeRange(text);
+    return parsed ? `${parsed.start}-${parsed.end}` : null;
+  };
+
+  assert.equal(range("Baby Massage 0-6 months"), null);
+  assert.equal(range("Baby Massage 0-6 months Friday 13:15 - 14:00"), "13:15-14:00");
+  assert.equal(range("ages 3-4 years, 10am - 11am"), "10:00-11:00");
+});
+
+test("parses a 12-hour dialog the site writes today", () => {
+  const dialog = `Course Details Paediatric First Aid Awareness: (Tipton) for expectant & new parents/carers Full details » Tuesday, 12 January 2027 Tipton College, Alexandra Road, Tipton, DY4 7NR Wednesday 5pm - 7:30pmAvailable to Sandwell residentsSandwell Adult and Family Learning will lead this 2 hour course.`;
+
+  const session = parseChangesDialog(dialog);
+  assert.ok(session);
+  assert.equal(session.date, "2027-01-12");
+  assert.equal(session.start, "17:00");
+  assert.equal(session.end, "19:30");
+  assert.equal(session.venueName, "Tipton College");
+  assert.deepEqual(session.addressLines, ["Alexandra Road", "Tipton"]);
+  assert.equal(session.postcode, "DY4 7NR");
+});
+
+test("spotting a missing postcode marks an online session", () => {
+  const online = `Course Details Ready, Steady, WEAN - Online Session Full details » Thursday, 28 January 2027 Online Thursday 6pm - 8pm Available to Sandwell residents`;
+  assert.equal(hasPostcode(online), false);
+  assert.equal(parseChangesDialog(online), null);
+  assert.equal(hasPostcode("Tipton College, Alexandra Road, DY4 7NR"), true);
 });
 
 test("reads age ranges in several phrasings", () => {

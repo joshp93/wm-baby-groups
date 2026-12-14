@@ -170,6 +170,20 @@ const RRULE_DAYS: Record<string, string> = {
   SA: "Saturday",
 };
 
+const ORDINALS = ["first", "second", "third", "fourth", "fifth"];
+
+/**
+ * Adds the ordinal suffix to a number.
+ *
+ * @param value Positive integer.
+ * @returns e.g. `1st`, `2nd`, `23rd`, `11th`.
+ */
+function ordinalSuffix(value: number): string {
+  const mod100 = value % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${value}th`;
+  return `${value}${["th", "st", "nd", "rd"][value % 10] ?? "th"}`;
+}
+
 /**
  * Describes a schedule in plain English for the map panel and KML export.
  *
@@ -200,7 +214,22 @@ export function describeSchedule(schedule: Schedule): string {
     return `${longDateFormatter.format(start)}, ${times}`;
   }
 
-  const dayCodes = /BYDAY=([A-Z,]+)/.exec(schedule.rrule ?? "")?.[1]?.split(",");
+  const rule = schedule.rrule ?? "";
+
+  if (/FREQ=MONTHLY/i.test(rule)) {
+    const nth = /\bBYDAY=(\d)([A-Z]{2})\b/i.exec(rule);
+    const monthDay = /\bBYMONTHDAY=(\d{1,2})\b/i.exec(rule);
+
+    const when = nth
+      ? `Monthly on the ${ORDINALS[Number(nth[1]) - 1] ?? nth[1]} ${RRULE_DAYS[nth[2].toUpperCase()] ?? nth[2]}`
+      : monthDay
+        ? `Monthly on the ${ordinalSuffix(Number(monthDay[1]))}`
+        : "Monthly";
+
+    return `${when}, ${times}`;
+  }
+
+  const dayCodes = /BYDAY=([A-Z,]+)/.exec(rule)?.[1]?.split(",");
   const days = (dayCodes ?? [])
     .map((code) => RRULE_DAYS[code])
     .filter(Boolean);

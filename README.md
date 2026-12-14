@@ -231,20 +231,70 @@ gcloud run jobs executions list --job=wm-baby-groups-pipeline --region=europe-we
 
 `pipeline/run.ts` exits non-zero when the published count falls by more than 20%
 against the previous run, so a broken extractor fails the job instead of quietly
-emptying the map. **Alerting is not wired yet**: attach a Cloud Monitoring alert
-policy to failed executions of `wm-baby-groups-pipeline` to be notified.
+emptying the map. A section that lists no sessions at all is exempt, because
+that is a normal gap between programmes. **Alerting is not wired yet**: attach a
+Cloud Monitoring alert policy to failed executions of
+`wm-baby-groups-pipeline` to be notified.
 
-The job ingests whatever is in `WM_SOURCES` (space-separated), defaulting to
-`birmingham-forward-steps`, so a new source has to be switched on deliberately.
-**It is currently Birmingham only.** The Sandwell sources are implemented but
-not scheduled: the flyer agent and the Changes browser extractor are both
-intermittent in the container (see `docs/PLAN.md`).
+Sources live in the `sources` collection, not in code. Admins add, edit, disable
+and remove them at `/admin/sources`; each one is a web link plus a description
+the agent uses as its instructions. The nightly job asks Firestore which sources
+are enabled:
 
 ```bash
-gcloud run jobs update wm-baby-groups-pipeline \
-  --set-env-vars=WM_PROJECT_ID=wm-baby-groups,WM_SOURCES="birmingham-forward-steps sandwell-family-hubs" \
-  --set-secrets=WM_AGENT_API_KEY=wm-agent-api-key:latest \
-  --region=europe-west2
+npx tsx pipeline/sources-cli.ts --list        # id, enabled, extractor, url
+npx tsx pipeline/sources-cli.ts --list-enabled
+```
+
+An empty collection is seeded from `pipeline/sources.ts` on the first run, so a
+fresh project still starts with the built-in registry. `WM_SOURCES` remains as a
+space-separated override when you want one ad-hoc run; otherwise the job runs
+everything enabled in the database. The admin page also has "Run all sources"
+and a per-source "Run", which start the Cloud Run job on demand.
+
+New sources are read by the **browser agent** (`pipeline/agent-browser.ts`): the
+model opens the link, lists clickable items, clicks into details (one call or a
+batch, returning only the text each click revealed) and returns the usual record
+contract. It is confined to the source's origin, obeys robots.txt, reads up to
+24,000 characters of page text and stops after 24 steps. Sources that predate it
+keep their specialised extractors (`birmingham-forward-steps`, `agent` for
+flyers, `newbeginnings-community`).
+
+The admin app (static, at `/admin`) has three screens: the review queue, the
+source registry (`/admin/sources`) and a create form (`/admin/new`). The queue
+shows every listing by default, with a "Needs review" filter and a status badge;
+"Add listing" opens the create form. That form applies the same publication gate
+as the pipeline: complete records go live immediately, incomplete ones fall into
+review. The same screen lists public suggestions; "Use" prefills the form, after
+which the reviewer adds the venue and postcode.
+
+The public suggestion form is at `/submit` and links from the map header. It
+asks only for title, description, dates and times, web link and tags (from the
+existing vocabulary). Submissions land in `submissions` with `status: "pending"`
+through an unauthenticated callable with a honeypot and a per-IP limit of five an
+hour. Nothing reaches the map without review.
+
+"Run all sources" in `/admin/sources` (or "Run" on one source) starts the Cloud
+Run job through a callable, so data can be refreshed on demand; the callable uses
+the job's `:run` API with `roles/run.developer` granted to the functions service
+account.
+
+Ingest runs sources concurrently, five at a time (`WM_CONCURRENCY`), then verify
+and publish run once against the settled store. Concurrency does not change model
+spend — the same calls and tokens — and the container memory is 4 GiB because
+each browser source launches its own Chromium; that, not the model, is the limit.
+Runs log one prefixed line per source (`[source-id] …`).
+
+Rebuild and re-pin the image after changing pipeline code; the job keeps running
+whatever digest it points at, which is the usual reason a container run
+disagrees with a local one:
+
+```bash
+gcloud builds submit --tag=europe-west2-docker.pkg.dev/wm-baby-groups/pipeline/pipeline:latest .
+gcloud run jobs update wm-baby-groups-pipeline --region=europe-west2 \
+  --image=$(gcloud artifacts docker images describe \
+    europe-west2-docker.pkg.dev/wm-baby-groups/pipeline/pipeline:latest \
+    --format='value(image_summary.fully_qualified_digest)')
 ```
 
 A **£15 monthly budget with alerts at 50%, 90% and 100%** covers the project, so

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   onAuthStateChanged,
   sendPasswordResetEmail,
@@ -10,8 +10,9 @@ import {
   type User,
 } from "firebase/auth";
 import { httpsCallable } from "firebase/functions";
-import { buildSchedule } from "@/lib/schedule-build";
+import { AdminHeader } from "@/components/admin-header";
 import { ListingSchema, type Listing } from "@/lib/schema";
+import { buildMonthlySchedule, buildSchedule } from "@/lib/schedule-build";
 import { TAGS } from "@/lib/tags";
 import { auth, functions } from "./firebase";
 
@@ -34,6 +35,8 @@ interface Draft {
   postcode: string;
   days: string[];
   slotsByDay: Record<string, Array<{ start: string; end: string }>>;
+  /** Present when the record repeats monthly rather than weekly. */
+  monthly?: { rrule: string; start: string; end: string };
   tags: string[];
   priceLabel: string;
   priceFree: boolean;
@@ -81,7 +84,9 @@ const callRemove = httpsCallable<{ id: string }, { deleted: string }>(functions,
  */
 function toDraft(listing: Listing): Draft {
   const rule = listing.schedule?.rrule;
-  const days = rule ? (/BYDAY=([A-Z,]+)/.exec(rule)?.[1].split(",") ?? []) : [];
+  const monthly = Boolean(rule && /FREQ=MONTHLY/i.test(rule));
+  const days =
+    rule && !monthly ? (/BYDAY=([A-Z,]+)/.exec(rule)?.[1].split(",") ?? []) : [];
 
   const defaultSlot = (() => {
     if (!listing.schedule) return [{ start: "", end: "" }];
@@ -112,6 +117,15 @@ function toDraft(listing: Listing): Draft {
     postcode: listing.venue.postcode,
     days,
     slotsByDay,
+    ...(monthly
+      ? {
+          monthly: {
+            rrule: rule ?? "",
+            start: defaultSlot[0].start,
+            end: defaultSlot[0].end,
+          },
+        }
+      : {}),
     tags: [...listing.tags],
     priceLabel: listing.price.label,
     priceFree: listing.price.isFree,
@@ -134,8 +148,24 @@ function fromDraft(listing: Listing, draft: Draft): Listing {
   const usableDays = draft.days.filter((day) =>
     (draft.slotsByDay[day] ?? []).some((slot) => slot.start && slot.end),
   );
-  const schedule =
-    usableDays.length > 0
+
+  const monthlySchedule = (() => {
+    if (!draft.monthly || usableDays.length > 0) return null;
+    const nth = /BYDAY=(\d)([A-Z]{2})/i.exec(draft.monthly.rrule);
+    const day = /BYMONTHDAY=(\d{1,2})/i.exec(draft.monthly.rrule);
+
+    return buildMonthlySchedule({
+      start: draft.monthly.start,
+      end: draft.monthly.end,
+      ...(nth ? { nth: Number(nth[1]), weekday: nth[2].toUpperCase() } : {}),
+      ...(day ? { day: Number(day[1]) } : {}),
+      termTimeOnly: listing.schedule?.termTimeOnly ?? false,
+    });
+  })();
+
+  const schedule = monthlySchedule
+    ? monthlySchedule
+    : usableDays.length > 0
       ? buildSchedule({
           days: usableDays,
           slotsByDay: draft.slotsByDay,
@@ -196,6 +226,8 @@ export default function AdminPage() {
   const [records, setRecords] = useState<StoredListing[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [edits, setEdits] = useState<{ id: string; draft: Draft } | null>(null);
+  const [filter, setFilter] = useState<"needs_review" | "all">("all");
+  const filterRef = useRef<"needs_review" | "all">("all");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -220,15 +252,25 @@ export default function AdminPage() {
     setBusy(true);
     setError(null);
     try {
-      const result = await callQueue({ status: "needs_review", limit: 200 });
+      const result = await callQueue({ status: filterRef.current, limit: 500 });
       setRecords(result.data.records);
-      setSelectedId((current) => current ?? result.data.records[0]?.id ?? null);
+      setSelectedId((current) =>
+        current && result.data.records.some((record) => record.id === current)
+          ? current
+          : result.data.records[0]?.id ?? null,
+      );
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "could not load queue");
     } finally {
       setBusy(false);
     }
   }, []);
+
+  const changeFilter = (next: "needs_review" | "all") => {
+    filterRef.current = next;
+    setFilter(next);
+    void refresh();
+  };
 
   useEffect(() => {
     return onAuthStateChanged(auth, async (nextUser) => {
@@ -432,27 +474,50 @@ export default function AdminPage() {
 
   return (
     <div className="flex h-dvh flex-col">
-      <header className="flex items-center gap-3 border-b border-stone-200 bg-white px-4 py-2.5">
-        <h1 className="text-sm font-semibold text-stone-900">Review queue</h1>
+      <AdminHeader
+        view="queue"
+        title="Review queue"
+        email={user.email ?? ""}
+        onSignOut={() => void signOut(auth)}
+      >
         <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-          {records.length} waiting
+          {records.length} {filter === "needs_review" ? "waiting" : "records"}
         </span>
-        <div className="ml-auto flex items-center gap-3 text-xs text-stone-500">
-          <Link href="/" className="underline">
-            View site
-          </Link>
-          <span>{user.email}</span>
-          <button type="button" onClick={() => void signOut(auth)} className="underline">
-            Sign out
+        <div className="flex items-center gap-1 rounded-lg bg-stone-100 p-0.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => changeFilter("needs_review")}
+            className={`rounded-md px-2 py-1 font-medium ${
+              filter === "needs_review" ? "bg-white text-stone-900 shadow-sm" : "text-stone-500"
+            }`}
+          >
+            Needs review
+          </button>
+          <button
+            type="button"
+            onClick={() => changeFilter("all")}
+            className={`rounded-md px-2 py-1 font-medium ${
+              filter === "all" ? "bg-white text-stone-900 shadow-sm" : "text-stone-500"
+            }`}
+          >
+            All listings
           </button>
         </div>
-      </header>
+      </AdminHeader>
 
       <div className="flex min-h-0 flex-1">
         <aside className="w-80 shrink-0 overflow-y-auto border-r border-stone-200 bg-white">
+          <div className="border-b border-stone-200 p-3">
+            <Link
+              href="/admin/new"
+              className="flex items-center justify-center gap-1.5 rounded-lg bg-stone-900 px-3 py-2 text-xs font-semibold text-white hover:bg-stone-800"
+            >
+              + Add listing
+            </Link>
+          </div>
           {records.length === 0 ? (
             <p className="p-4 text-xs text-stone-500">
-              {busy ? "Loading…" : "Nothing waiting for review."}
+              {busy ? "Loading…" : filter === "needs_review" ? "Nothing waiting for review." : "No listings."}
             </p>
           ) : null}
           <ul>
@@ -471,6 +536,25 @@ export default function AdminPage() {
                   <span className="block truncate text-xs text-stone-500">
                     {record.listing.venue.name} · {record.listing.venue.borough}
                   </span>
+                  {record.listing.status === "needs_review" &&
+                  record.listing.reviewReasons?.[0] ? (
+                    <span className="block truncate text-[11px] text-amber-700">
+                      {record.listing.reviewReasons[0]}
+                    </span>
+                  ) : null}
+                  {filter === "all" ? (
+                    <span
+                      className={`mt-1 inline-block rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                        record.listing.status === "needs_review"
+                          ? "bg-amber-50 text-amber-800"
+                          : record.listing.status === "published"
+                            ? "bg-emerald-50 text-emerald-800"
+                            : "bg-stone-100 text-stone-500"
+                      }`}
+                    >
+                      {record.listing.status}
+                    </span>
+                  ) : null}
                 </button>
               </li>
             ))}
@@ -560,6 +644,20 @@ export default function AdminPage() {
                     <dt className="font-semibold text-stone-500">Flags</dt>
                     <dd className="text-amber-700">
                       {selected.listing.flagReasons.join(", ")}
+                    </dd>
+                  </div>
+                ) : null}
+                {selected.listing.reviewReasons?.length ? (
+                  <div className="col-span-2">
+                    <dt className="font-semibold text-stone-500">
+                      Needs review because
+                    </dt>
+                    <dd>
+                      <ul className="list-disc space-y-1 pl-4 text-amber-800">
+                        {selected.listing.reviewReasons.map((reason, index) => (
+                          <li key={index}>{reason}</li>
+                        ))}
+                      </ul>
                     </dd>
                   </div>
                 ) : null}
@@ -728,7 +826,53 @@ export default function AdminPage() {
                 <legend className="px-1 text-xs font-medium text-stone-600">
                   Sessions
                 </legend>
-                <div className="flex flex-wrap gap-3 text-xs text-stone-700">
+
+                {draft.monthly ? (
+                  <div className="space-y-2 text-xs text-stone-700">
+                    <p className="font-medium text-stone-600">Recurring monthly</p>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="flex items-center gap-1">
+                        Start
+                        <input
+                          type="time"
+                          value={draft.monthly.start}
+                          onChange={(event) =>
+                            setDraft({
+                              ...draft,
+                              monthly: { ...draft.monthly!, start: event.target.value },
+                            })
+                          }
+                          className="rounded border border-stone-200 px-2 py-1"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1">
+                        End
+                        <input
+                          type="time"
+                          value={draft.monthly.end}
+                          onChange={(event) =>
+                            setDraft({
+                              ...draft,
+                              monthly: { ...draft.monthly!, end: event.target.value },
+                            })
+                          }
+                          className="rounded border border-stone-200 px-2 py-1"
+                        />
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDraft({ ...draft, monthly: undefined })}
+                      className="text-[11px] text-teal-700 underline"
+                    >
+                      Switch to weekly days
+                    </button>
+                  </div>
+                ) : null}
+
+                <div
+                  className={`flex flex-wrap gap-3 text-xs text-stone-700 ${draft.monthly ? "hidden" : ""}`}
+                >
                   {DAYS.map(([code, label]) => (
                     <label key={code} className="flex items-center gap-1">
                       <input
@@ -763,7 +907,7 @@ export default function AdminPage() {
                   ))}
                 </div>
 
-                <div className="mt-3 space-y-3">
+                <div className={`mt-3 space-y-3 ${draft.monthly ? "hidden" : ""}`}>
                   {draft.days.length === 0 ? (
                     <p className="text-xs text-stone-500">No days selected.</p>
                   ) : null}

@@ -3,22 +3,23 @@ set -u
 
 : "${WM_PROJECT_ID:?WM_PROJECT_ID must be set}"
 
-# Space-separated; defaults to Birmingham only so a new source has to be turned
-# on deliberately.
-SOURCES="${WM_SOURCES:-birmingham-forward-steps}"
+# Space-separated override for a single source; otherwise every enabled source
+# in the registry (Firestore) runs.
+if [ -n "${WM_SOURCES:-}" ]; then
+  SOURCES="$WM_SOURCES"
+else
+  SOURCES=$(npx tsx pipeline/sources-cli.ts --list-enabled)
+fi
 
-# A single source failing must not stop the others, and must not stop publishing
-# what we do have. Failures are collected and turned into a non-zero exit at the
-# end, so the job still fails loudly.
+echo "sources:$SOURCES"
+
 FAILED=""
 
-for SOURCE in $SOURCES; do
-  echo "ingest: $SOURCE"
-  if ! npx tsx pipeline/run.ts --source="$SOURCE" --store=firestore --project="$WM_PROJECT_ID"; then
-    echo "ingest failed: $SOURCE"
-    FAILED="$FAILED $SOURCE"
-  fi
-done
+# Ingest runs sources concurrently (WM_CONCURRENCY, default 5). Verify and
+# publish stay sequential so the snapshot is built from a settled store.
+if ! WM_SOURCES="$SOURCES" npx tsx pipeline/job.ts; then
+  FAILED="$FAILED ingest"
+fi
 
 echo "verify"
 if ! npx tsx pipeline/verify.ts --store=firestore --project="$WM_PROJECT_ID"; then

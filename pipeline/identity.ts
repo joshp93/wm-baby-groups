@@ -35,6 +35,8 @@ export interface ListingIdentity {
   start: string;
   /** For one-off sessions, the date, so two dates do not collide. */
   date?: string;
+  /** For rules that are not weekly, the recurrence, so variants do not collide. */
+  recurrence?: string;
 }
 
 /**
@@ -56,6 +58,7 @@ export function listingIdFor(input: ListingIdentity): string {
     // Only one-off sessions carry a date; appending an empty segment would
     // re-key every existing recurring record.
     ...(input.date ? [input.date] : []),
+    ...(input.recurrence ? [input.recurrence] : []),
   ].join("|");
 
   return createHash("sha1").update(material).digest("hex").slice(0, 16);

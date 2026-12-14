@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  newServiceLinks,
   parseFlyerImages,
-  parsePagination,
   parseServiceLinks,
 } from "./image-flyer";
 
@@ -22,15 +22,27 @@ test("finds and dedupes service links, absolute or relative", () => {
   ]);
 });
 
-test("finds pagination links, absolute or relative", () => {
-  const html = `
-    <a href="https://www.sandwellfamilyhubs.com/services/?page=2">2</a>
-    <a href="/services/?page=1">1</a>
-  `;
-  assert.deepEqual(parsePagination(html, ORIGIN), [
-    `${ORIGIN}/services/?page=2`,
-    `${ORIGIN}/services/?page=1`,
+test("reports only service links not already collected", () => {
+  const known = new Set([
+    `${ORIGIN}/services/18-baby-club/`,
+    `${ORIGIN}/services/184-baby-massage/`,
   ]);
+  const html = `
+    <a href="/services/18-baby-club/">Baby Club</a>
+    <a href="/services/265-go-play-sandwell/">Go Play</a>
+    <a href="/services/?page=2">Next</a>
+  `;
+
+  assert.deepEqual(newServiceLinks(known, html, ORIGIN), [
+    `${ORIGIN}/services/265-go-play-sandwell/`,
+  ]);
+});
+
+test("reports nothing new when the index repeats itself", () => {
+  const known = new Set([`${ORIGIN}/services/18-baby-club/`]);
+  const html = `<a href="/services/18-baby-club/">Baby Club</a>`;
+
+  assert.deepEqual(newServiceLinks(known, html, ORIGIN), []);
 });
 
 test("keeps timetable images and drops site chrome", () => {

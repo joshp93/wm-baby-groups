@@ -148,3 +148,94 @@ export function buildOneOffSchedule(
     timezone: "Europe/London",
   };
 }
+
+export interface MonthlyInput {
+  start: string;
+  end: string;
+  /** 1–5 when the session is the nth weekday of the month. */
+  nth?: number;
+  /** Weekday code used with `nth`. */
+  weekday?: string;
+  /** Day of the month when the session is not tied to a weekday. */
+  day?: number;
+  termTimeOnly?: boolean;
+}
+
+/**
+ * Finds the next date matching a monthly rule.
+ *
+ * @param input Monthly rule.
+ * @param from Reference instant.
+ * @returns The next matching date at the rule's start time, or null.
+ */
+function nextMonthlyStart(input: MonthlyInput, from: Date): Date | null {
+  const startMinutes = minutesOf(input.start);
+  if (startMinutes === null) return null;
+
+  const targetDay = input.weekday ? DAY_NUMBER[input.weekday] : null;
+  const nth = input.nth ?? 1;
+
+  for (let offset = 0; offset < 24; offset += 1) {
+    const monthStart = new Date(
+      Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + offset, 1),
+    );
+    let candidate: Date | null = null;
+
+    if (targetDay !== null) {
+      const firstWeekday = monthStart.getUTCDay();
+      const dayOffset = (targetDay - firstWeekday + 7) % 7 + (nth - 1) * 7;
+      candidate = new Date(monthStart.getTime() + dayOffset * 86_400_000);
+    } else if (input.day) {
+      candidate = new Date(monthStart.getTime() + (input.day - 1) * 86_400_000);
+      if (candidate.getUTCMonth() !== monthStart.getUTCMonth()) continue;
+    }
+
+    if (!candidate) return null;
+    candidate.setUTCHours(
+      Math.floor(startMinutes / 60),
+      startMinutes % 60,
+      0,
+      0,
+    );
+
+    if (candidate > from) return candidate;
+  }
+
+  return null;
+}
+
+/**
+ * Builds a monthly schedule: the nth weekday of the month, or a fixed day.
+ *
+ * @param input Monthly rule and times.
+ * @param from Reference date, defaults to now.
+ * @returns A schedule, or null when the rule or times are unusable.
+ */
+export function buildMonthlySchedule(
+  input: MonthlyInput,
+  from: Date = new Date(),
+): Schedule | null {
+  const startMinutes = minutesOf(input.start);
+  const endMinutes = minutesOf(input.end);
+  if (startMinutes === null || endMinutes === null || endMinutes <= startMinutes) {
+    return null;
+  }
+  if (!input.weekday && !input.day) return null;
+  if (input.weekday && !(input.weekday in DAY_NUMBER)) return null;
+
+  const start = nextMonthlyStart(input, from);
+  if (!start) return null;
+
+  const rrule = input.weekday
+    ? `FREQ=MONTHLY;BYDAY=${input.nth ?? 1}${input.weekday}`
+    : `FREQ=MONTHLY;BYMONTHDAY=${input.day}`;
+
+  return {
+    kind: "recurring",
+    rrule,
+    dtstart: toDtstart(start),
+    durationMins: endMinutes - startMinutes,
+    timezone: "Europe/London",
+    ...(input.termTimeOnly ? { termTimeOnly: true } : {}),
+  };
+}

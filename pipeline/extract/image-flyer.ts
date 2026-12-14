@@ -3,14 +3,14 @@ import { extractWithAgent } from "../agent";
 import { fetchDocument } from "../fetch";
 import { toText } from "../html";
 import type { SourceConfig } from "../sources";
-import type { ExtractionResult, ExtractedRecord, SkippedRow } from "./types";
+import type { ExtractionResult, ExtractedRecord, SkippedRow, TokenUsage } from "./types";
 
 const SERVICE_PATTERN = /href="([^"]*\/services\/\d+-[^"#?]+)"/g;
 const IMAGE_PATTERN = /(?:src|href)="([^"]*\/upload\/[^"]+\.(?:jpe?g|png))"/gi;
-const PAGINATION_PATTERN = /href="([^"]*\/services\/\?page=\d+)"/g;
 
 const MAX_SERVICE_PAGES = 20;
-const MAX_LISTING_PAGES = 5;
+const MAX_INDEX_FETCHES = 12;
+const INDEX_STABLE_FETCHES = 3;
 
 /**
  * Extracts absolute links to service pages from the index.
@@ -25,15 +25,19 @@ export function parseServiceLinks(html: string, origin: string): string[] {
 }
 
 /**
- * Extracts pagination links from the index.
+ * Lists the service links in a page that are not already known.
  *
+ * @param known Links collected so far.
  * @param html Index markup.
  * @param origin Site origin.
- * @returns Unique absolute pagination URLs, excluding the current page.
+ * @returns New absolute URLs.
  */
-export function parsePagination(html: string, origin: string): string[] {
-  const paths = [...html.matchAll(PAGINATION_PATTERN)].map((match) => match[1]);
-  return [...new Set(paths.map((path) => new URL(path, origin).href))];
+export function newServiceLinks(
+  known: Set<string>,
+  html: string,
+  origin: string,
+): string[] {
+  return parseServiceLinks(html, origin).filter((link) => !known.has(link));
 }
 
 /**
@@ -50,6 +54,44 @@ export function parseFlyerImages(html: string, origin: string): string[] {
     .filter((src) => !/logo|banner|favicon/i.test(src));
 
   return [...new Set(found)].map((src) => new URL(src, origin).href);
+}
+
+/**
+ * Collects service pages by repeating the index request until the union stops
+ * growing.
+ *
+ * The index returns a random ten of the catalogue on every request and its
+ * `page` parameter does not page through it, so one request never shows every
+ * service.
+ *
+ * @param source Source registry entry.
+ * @param origin Site origin.
+ * @returns Absolute service page URLs.
+ */
+async function collectServicePages(
+  source: SourceConfig,
+  origin: string,
+): Promise<string[]> {
+  const index = await fetchDocument(source.url);
+  const pages = new Set(parseServiceLinks(index.body, origin));
+
+  let stable = 0;
+  let fetches = 1;
+
+  while (fetches < MAX_INDEX_FETCHES && stable < INDEX_STABLE_FETCHES) {
+    const next = await fetchDocument(source.url, { maxAgeMs: 0 });
+    fetches += 1;
+
+    const added = newServiceLinks(pages, next.body, origin);
+    for (const link of added) pages.add(link);
+    stable = added.length === 0 ? stable + 1 : 0;
+  }
+
+  console.log(
+    `  index       ${pages.size} service page(s) after ${fetches} fetch(es)`,
+  );
+
+  return [...pages];
 }
 
 /**
@@ -70,35 +112,14 @@ export async function extractImageFlyerSource(
   const brief = readFileSync(source.brief, "utf8");
   const origin = new URL(source.url).origin;
 
-  const index = await fetchDocument(source.url);
-  const queue = [
-    ...parseServiceLinks(index.body, origin),
-    ...parsePagination(index.body, origin),
-  ];
-  const seenPages = new Set<string>([source.url]);
-  const servicePages = new Set<string>(parseServiceLinks(index.body, origin));
-
-  while (queue.length > 0 && servicePages.size < MAX_SERVICE_PAGES) {
-    const next = queue.shift();
-    if (!next || seenPages.has(next)) continue;
-    seenPages.add(next);
-
-    const listing = await fetchDocument(next);
-    for (const link of parseServiceLinks(listing.body, origin)) {
-      servicePages.add(link);
-    }
-    for (const link of parsePagination(listing.body, origin)) {
-      if (!seenPages.has(link)) queue.push(link);
-    }
-
-    if (seenPages.size >= MAX_LISTING_PAGES) break;
-  }
+  const servicePages = await collectServicePages(source, origin);
 
   const maxPages = Math.min(options.maxPages ?? MAX_SERVICE_PAGES, MAX_SERVICE_PAGES);
   const records: ExtractedRecord[] = [];
   const skipped: SkippedRow[] = [];
+  let usage: TokenUsage | undefined;
 
-  for (const page of [...servicePages].slice(0, maxPages)) {
+  for (const page of servicePages.slice(0, maxPages)) {
     const service = await fetchDocument(page);
     const images = parseFlyerImages(service.body, origin);
 
@@ -130,6 +151,17 @@ export async function extractImageFlyerSource(
 
     console.log(`  page ${page}: ${result.records.length} record(s)`);
 
+    if (result.usage) {
+      usage = usage
+        ? {
+            promptTokens: usage.promptTokens + result.usage.promptTokens,
+            completionTokens: usage.completionTokens + result.usage.completionTokens,
+            cacheHitTokens: usage.cacheHitTokens + result.usage.cacheHitTokens,
+            cacheMissTokens: usage.cacheMissTokens + result.usage.cacheMissTokens,
+          }
+        : result.usage;
+    }
+
     for (const record of result.records) {
       records.push({
         ...record,
@@ -140,7 +172,7 @@ export async function extractImageFlyerSource(
     }
   }
 
-  return { records, skipped };
+  return { records, skipped, ...(usage ? { usage } : {}) };
 }
 
 

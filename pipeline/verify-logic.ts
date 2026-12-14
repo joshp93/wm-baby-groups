@@ -112,6 +112,7 @@ export function applyVerification(
         listing: {
           ...record.listing,
           status: wasHeldByVerification ? "published" : record.listing.status,
+          ...(wasHeldByVerification ? { reviewReasons: [] } : {}),
           lastVerifiedAt: now.slice(0, 10),
           flagged: flagReasons.length > 0,
           flagReasons,
@@ -133,7 +134,12 @@ export function applyVerification(
     ...record.listing,
     flagged: true,
     flagReasons,
-    ...(toReview ? { status: "needs_review" as const } : {}),
+    ...(toReview
+      ? {
+          status: "needs_review" as const,
+          reviewReasons: reasons.map((reason) => `verification failed: ${reason}`),
+        }
+      : {}),
   };
 
   return {

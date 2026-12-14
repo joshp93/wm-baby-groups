@@ -6,6 +6,8 @@ export interface ExtractedSchedule {
   slotsByDay?: Record<string, Array<{ start: string; end: string }>>;
   /** One-off session as wall-clock `yyyy-mm-ddThh:mm`; overrides the recurrence. */
   oneOff?: string;
+  /** Monthly rule: nth weekday, or a fixed day of the month. */
+  monthly?: { nth?: number; weekday?: string; day?: number };
 }
 
 /**
@@ -46,6 +48,16 @@ export interface SkippedRow {
 export interface ExtractionResult {
   records: ExtractedRecord[];
   skipped: SkippedRow[];
+  /** Model tokens spent producing these records, when an agent was used. */
+  usage?: TokenUsage;
+}
+
+/** Token counts reported by the model endpoint. */
+export interface TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  cacheHitTokens: number;
+  cacheMissTokens: number;
 }
 
 
