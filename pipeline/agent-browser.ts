@@ -1,4 +1,5 @@
 import { chromium, type Browser, type Page } from "playwright-core";
+import sharp from "sharp";
 import {
   agentConfigFromEnv,
   parseAgentRecords,
@@ -26,6 +27,10 @@ const CLICK_WAIT_MS = 700;
  */
 const ITEM_SELECTOR =
   'table tbody tr, [role="row"], article, main li, main a[href]';
+
+/** Controls that reveal hidden page content, e.g. "Read More". */
+const EXPAND_PATTERN =
+  "^(read more|show more|view more|see more|load more|show details|view details|more details|full details)\\b";
 
 const TOOLS = [
   {
@@ -80,6 +85,21 @@ const TOOLS = [
   {
     type: "function",
     function: {
+      name: "view_image",
+      description:
+        "Look at one of the images listed for the current page (posters, flyers, timetables). The image is shown to you in the next message so you can read text printed only in it.",
+      parameters: {
+        type: "object",
+        properties: {
+          index: { type: "integer", description: "Image index from the last page snapshot" },
+        },
+        required: ["index"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "read_page",
       description:
         "Return the current page's visible text and item list again, for example after a panel has been read.",
@@ -93,8 +113,16 @@ interface PageSnapshot {
   title: string;
   text: string;
   items: Array<{ index: number; label: string }>;
+  images: Array<{ index: number; label: string }>;
   truncated: boolean;
 }
+
+type ChatContent =
+  | string
+  | Array<
+      | { type: "text"; text: string }
+      | { type: "image_url"; image_url: { url: string } }
+    >;
 
 interface ToolCall {
   id: string;
@@ -103,7 +131,7 @@ interface ToolCall {
 
 interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content?: string | null;
+  content?: ChatContent | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
 }
@@ -139,6 +167,9 @@ function systemPrompt(): string {
     "- Start by calling open_url on the source URL.",
     "- The result lists numbered items. If details are behind items (table rows, cards), call click_items with all the indices you need, or click_item for a single one. Each returns only the text that appeared for that item, so a batch is much cheaper than one call per item.",
     "- If several items are the same group on different days (headings that differ only by weekday), record them as ONE session with all those days and times, not one record per day.",
+    "- If part of the page is hidden behind a 'Read more' / 'Show more' control, that control is listed as an item: click it and use the text it reveals.",
+    "- Pages may print details only in images (posters, flyers, timetables). The snapshot lists visible images; call view_image with an index to look at one and read its text.",
+    "- A poster or flyer image beside a session heading belongs to that session: take its day, time, age range and price from the image when the page text lacks them or disagrees, and put the poster wording in evidence.",
     "- If the result says the page text was truncated, open_url or read_page gives the first part only; call read_page after interacting if the details you still need were further down the page.",
     "- You may open other pages on the same site when the source description says the data is spread across pages, or to find a venue's address.",
     "- Only record what the pages actually print. Never invent a venue, time, date, postcode or price.",
@@ -176,7 +207,35 @@ async function pageText(page: Page): Promise<string> {
       document.querySelector("main") ??
       document.querySelector('[role="main"]') ??
       document.body;
-    return (root as HTMLElement).innerText ?? "";
+
+    // innerText skips display:none and visibility:hidden but still returns
+    // fully transparent (opacity:0) text, which some sites leave over images.
+    const hidden: Array<{
+      element: HTMLElement;
+      value: string;
+      priority: string;
+    }> = [];
+
+    for (const element of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+      const opacity = Number.parseFloat(getComputedStyle(element).opacity);
+      if (opacity < 0.05) {
+        hidden.push({
+          element,
+          value: element.style.getPropertyValue("visibility"),
+          priority: element.style.getPropertyPriority("visibility"),
+        });
+        element.style.setProperty("visibility", "hidden", "important");
+      }
+    }
+
+    const text = (root as HTMLElement).innerText ?? "";
+
+    for (const { element, value, priority } of hidden) {
+      if (value) element.style.setProperty("visibility", value, priority);
+      else element.style.removeProperty("visibility");
+    }
+
+    return text;
   });
 
   return raw.replace(/\n{3,}/g, "\n\n");
@@ -214,51 +273,167 @@ function textDelta(before: string, after: string): string {
 }
 
 /**
- * Summarises the visible page for the model.
+ * Waits until page text stops changing after an interaction.
  *
  * @param page Playwright page.
- * @returns URL, title, capped text and clickable items.
+ * @param before Text captured before the interaction.
+ * @param timeoutMs Longest wait.
+ * @returns The settled text (equal to `before` when nothing changed).
  */
-async function snapshot(page: Page): Promise<PageSnapshot> {
-  const raw = await page.evaluate(
-    ({ selector, maxItems }) => {
-      const root =
-        document.querySelector("main") ??
-        document.querySelector('[role="main"]') ??
-        document.body;
+async function waitForTextChange(
+  page: Page,
+  before: string,
+  timeoutMs = 1_500,
+): Promise<string> {
+  const started = Date.now();
+  let current = before;
+  let lastChange = started;
 
-      const text = (root as HTMLElement).innerText ?? "";
+  while (Date.now() - started < timeoutMs) {
+    await page.waitForTimeout(120);
+    const next = await pageText(page);
+    if (next !== current) {
+      current = next;
+      lastChange = Date.now();
+      continue;
+    }
+    if (current !== before && Date.now() - lastChange >= 240) break;
+  }
+
+  return current;
+}
+
+interface ItemRef {
+  index: number;
+  label: string;
+}
+
+/**
+ * Lists clickable items and tags each with a data attribute.
+ *
+ * Besides table rows, cards and list entries, controls whose label starts with
+ * "Read More" / "Show More" and similar are included, because they reveal
+ * content that is otherwise hidden from the page text.
+ *
+ * @param page Playwright page.
+ * @returns Items with their index and label.
+ */
+async function collectItems(page: Page): Promise<ItemRef[]> {
+  return await page.evaluate(
+    ({ selector, maxItems, expandPattern }) => {
+      const expand = new RegExp(expandPattern, "i");
+
+      for (const marked of Array.from(
+        document.querySelectorAll("[data-wm-item]"),
+      )) {
+        marked.removeAttribute("data-wm-item");
+      }
+
+      const base = Array.from(document.querySelectorAll(selector));
+      const extras = Array.from(
+        document.querySelectorAll("button, [role='button'], a"),
+      ).filter((element) => {
+        if (base.includes(element)) return false;
+        const label = ((element as HTMLElement).innerText ?? "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 40);
+        return expand.test(label);
+      });
+
       const items: Array<{ index: number; label: string }> = [];
+      let index = 0;
 
-      const elements = Array.from(document.querySelectorAll(selector));
-      elements.forEach((element, position) => {
-        if (items.length >= maxItems) return;
+      for (const element of [...base, ...extras]) {
+        if (items.length >= maxItems) break;
         if (!(element as HTMLElement).offsetParent && element.tagName !== "BODY") {
-          return;
+          continue;
         }
-        if (element.tagName === "A" && element.closest("tr, article, li")) return;
+        if (
+          element.tagName === "A" &&
+          base.includes(element) &&
+          element.closest("tr, article, li")
+        ) {
+          continue;
+        }
 
-        const label = (element as HTMLElement).innerText
+        const label = ((element as HTMLElement).innerText ?? "")
           .replace(/\s+/g, " ")
           .trim()
           .slice(0, 120);
-        if (!label) return;
+        if (!label) continue;
 
-        items.push({ index: position, label });
-      });
+        element.setAttribute("data-wm-item", String(index));
+        items.push({ index, label });
+        index += 1;
+      }
 
-      return { title: document.title, text, items };
+      return items;
     },
-    { selector: ITEM_SELECTOR, maxItems: MAX_ITEMS },
+    {
+      selector: ITEM_SELECTOR,
+      maxItems: MAX_ITEMS,
+      expandPattern: EXPAND_PATTERN,
+    },
   );
+}
 
-  const trimmed = raw.text.replace(/\n{3,}/g, "\n\n");
+/**
+ * Lists visible images large enough to carry content, such as posters.
+ *
+ * The index is the image's position among all `<img>` elements, so view_image
+ * can resolve it again later.
+ *
+ * @param page Playwright page.
+ * @returns Image indices with a short label.
+ */
+async function listImages(
+  page: Page,
+): Promise<Array<{ index: number; label: string }>> {
+  return await page.evaluate(() => {
+    const images = Array.from(document.querySelectorAll("img"));
+    const out: Array<{ index: number; label: string }> = [];
+
+    images.forEach((image, index) => {
+      if (out.length >= 12) return;
+
+      const rect = image.getBoundingClientRect();
+      if (!image.offsetParent || rect.width < 80 || rect.height < 80) return;
+
+      const alt = (image.getAttribute("alt") ?? "").replace(/\s+/g, " ").trim();
+      const meaningful =
+        alt.length > 0 &&
+        !/^original[-_0-9a-f]/i.test(alt) &&
+        !/\.(jpe?g|png|webp|avif)$/i.test(alt);
+
+      out.push({
+        index,
+        label: meaningful
+          ? alt.slice(0, 80)
+          : `image (${Math.round(rect.width)}x${Math.round(rect.height)})`,
+      });
+    });
+
+    return out;
+  });
+}
+
+/**
+ * Summarises the visible page for the model.
+ *
+ * @param page Playwright page.
+ * @returns URL, title, capped text, clickable items and visible images.
+ */
+async function snapshot(page: Page): Promise<PageSnapshot> {
+  const title = await page.title();
+  const trimmed = await pageText(page);
 
   return {
     url: page.url(),
-    title: raw.title,
+    title,
     text: trimmed.slice(0, MAX_PAGE_CHARS),
-    items: raw.items,
+    items: await collectItems(page),
+    images: await listImages(page),
     truncated: trimmed.length > MAX_PAGE_CHARS,
   };
 }
@@ -286,7 +461,8 @@ async function clickItems(page: Page, indices: number[]): Promise<unknown> {
   const clicked: ClickOutcome[] = [];
 
   for (const index of ordered) {
-    const item = page.locator(ITEM_SELECTOR).nth(index);
+    await collectItems(page);
+    const item = page.locator(`[data-wm-item="${index}"]`).first();
     if ((await item.count()) === 0) {
       clicked.push({ index, error: "no item at that index" });
       continue;
@@ -305,9 +481,8 @@ async function clickItems(page: Page, indices: number[]): Promise<unknown> {
       await item.click({ timeout: 4_000 }).catch(() => {});
     }
 
-    await page.waitForTimeout(CLICK_WAIT_MS);
+    const after = await waitForTextChange(page, before);
     const panel = await visiblePanelText(page);
-    const after = await pageText(page);
     const details = (panel || textDelta(before, after)).slice(0, MAX_DETAIL_CHARS);
 
     clicked.push({ index, label, details, changed: details.length > 0 });
@@ -317,6 +492,90 @@ async function clickItems(page: Page, indices: number[]): Promise<unknown> {
   const current = await snapshot(page);
 
   return { url: current.url, clicked, items: current.items };
+}
+
+/**
+ * Resolves an image index to its current source URL.
+ *
+ * @param page Playwright page.
+ * @param index Position among all `<img>` elements.
+ * @returns Absolute URL, or null when the image is missing or hidden.
+ */
+async function imageSourceAt(page: Page, index: number): Promise<string | null> {
+  return await page.evaluate((position: number) => {
+    const image = document.querySelectorAll("img")[position] as
+      | HTMLImageElement
+      | undefined;
+    if (!image || !image.offsetParent) return null;
+    return image.currentSrc || image.src || null;
+  }, index);
+}
+
+/**
+ * Downloads an image and converts it to a JPEG data URL for the model.
+ *
+ * @param src Absolute image URL.
+ * @returns Data URL.
+ * @throws When the download fails or the image is too large.
+ */
+async function imageAsDataUrl(src: string): Promise<string> {
+  const response = await fetch(src, {
+    signal: AbortSignal.timeout(30_000),
+    headers: {
+      "user-agent":
+        "wm-baby-groups/0.1 (+https://github.com/joshp93/wm-baby-groups)",
+    },
+  });
+  if (!response.ok) throw new Error(`image fetch failed: ${response.status}`);
+
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.byteLength > 8 * 1024 * 1024) throw new Error("image too large");
+
+  const jpeg = await sharp(bytes)
+    .rotate()
+    .resize({ width: 1100, withoutEnlargement: true })
+    .jpeg({ quality: 82 })
+    .toBuffer();
+
+  return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
+}
+
+/**
+ * Scrolls through the page and back to the top.
+ *
+ * Some pages only load content or images when they enter the viewport, or
+ * reveal elements (opacity 0 to 1) on scroll; reading the DOM without
+ * scrolling would miss them or treat them as invisible.
+ *
+ * @param page Playwright page.
+ */
+async function scrollThroughPage(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const step = Math.max(300, Math.floor(window.innerHeight * 0.8));
+    const pause = (ms: number) =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+
+    let y = 0;
+    let bottomPasses = 0;
+
+    for (let pass = 0; pass < 25; pass += 1) {
+      const height = document.documentElement.scrollHeight;
+      window.scrollTo(0, y);
+      await pause(120);
+
+      if (y + window.innerHeight >= height - 2) {
+        bottomPasses += 1;
+        if (bottomPasses >= 2) break;
+      } else {
+        bottomPasses = 0;
+      }
+
+      y = Math.min(y + step, document.documentElement.scrollHeight);
+    }
+
+    window.scrollTo(0, 0);
+    await pause(100);
+  });
 }
 
 /**
@@ -483,7 +742,9 @@ export async function extractWithBrowserAgent({
       if (!message.tool_calls || message.tool_calls.length === 0) {
         try {
           return {
-            records: parseAgentRecords(message.content ?? ""),
+            records: parseAgentRecords(
+              typeof message.content === "string" ? message.content : "",
+            ),
             skipped: [],
             ...(usage ? { usage } : {}),
           };
@@ -501,12 +762,31 @@ export async function extractWithBrowserAgent({
         }
       }
 
+      const pendingImages: string[] = [];
       for (const call of message.tool_calls) {
-        const result = await runTool(page, origin, rules, call);
+        const attachments: string[] = [];
+        const result = await runTool(page, origin, rules, call, attachments);
         messages.push({
           role: "tool",
           tool_call_id: call.id,
           content: JSON.stringify(result).slice(0, MAX_TOOL_CHARS),
+        });
+        pendingImages.push(...attachments);
+      }
+
+      if (pendingImages.length > 0) {
+        messages.push({
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "Image from view_image — read the text printed in it:",
+            },
+            ...pendingImages.slice(0, 4).map((url) => ({
+              type: "image_url" as const,
+              image_url: { url },
+            })),
+          ],
         });
       }
     }
@@ -534,6 +814,7 @@ async function runTool(
   origin: string,
   rules: Awaited<ReturnType<typeof loadRobots>>,
   call: ToolCall,
+  attachments: string[] = [],
 ): Promise<unknown> {
   let args: Record<string, unknown>;
   try {
@@ -553,6 +834,9 @@ async function runTool(
       }
 
       await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 45_000 });
+      await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
+      await scrollThroughPage(page);
+      await page.waitForLoadState("networkidle", { timeout: 3_000 }).catch(() => {});
       await page.waitForTimeout(CLICK_WAIT_MS);
       return await snapshot(page);
     }
@@ -577,6 +861,19 @@ async function runTool(
         return { error: `at most ${MAX_BATCH_ITEMS} items per call` };
       }
       return await clickItems(page, indices);
+    }
+
+    if (call.function.name === "view_image") {
+      const index = Number(args.index);
+      if (!Number.isInteger(index) || index < 0) {
+        return { error: "index must be a non-negative integer" };
+      }
+
+      const src = await imageSourceAt(page, index);
+      if (!src) return { error: "no image at that index" };
+
+      attachments.push(await imageAsDataUrl(src));
+      return { shown: true, note: "The image follows in the next message." };
     }
 
     if (call.function.name === "read_page") {

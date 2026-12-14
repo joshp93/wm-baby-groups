@@ -210,14 +210,14 @@ npx tsx pipeline/verify.ts --dry-run --store=firestore --project=wm-baby-groups
 ## Scheduled runs
 
 The pipeline runs nightly on Cloud Run Jobs, triggered by Cloud Scheduler at
-03:00 Europe/London. Each run ingests, verifies, then publishes to the data
-bucket — no site deploy involved.
+05:00 Europe/London (off-peak for the model provider year-round). Each run
+ingests, verifies, then publishes to the data bucket — no site deploy involved.
 
 | Piece | Name |
 | --- | --- |
 | Image | `europe-west2-docker.pkg.dev/wm-baby-groups/pipeline/pipeline` |
 | Job | `wm-baby-groups-pipeline` (service account `pipeline-runner`) |
-| Trigger | `wm-baby-groups-nightly` (Cloud Scheduler, 03:00) |
+| Trigger | `wm-baby-groups-nightly` (Cloud Scheduler, 05:00) |
 
 ```bash
 # rebuild after changing the pipeline
@@ -260,7 +260,7 @@ contract. It is confined to the source's origin, obeys robots.txt, reads up to
 keep their specialised extractors (`birmingham-forward-steps`, `agent` for
 flyers, `newbeginnings-community`).
 
-The admin app (static, at `/admin`) has three screens: the review queue, the
+The admin app (static, at `/admin`) has three screens: the listings screen, the
 source registry (`/admin/sources`) and a create form (`/admin/new`). The queue
 shows every listing by default, with a "Needs review" filter and a status badge;
 "Add listing" opens the create form. That form applies the same publication gate

@@ -183,9 +183,11 @@ export function matchesFilters(listing: Listing, filters: Filters): boolean {
 
   if (band) {
     if (!listing.ages) return false;
+    // Inclusive: an exact age (minMonths === maxMonths) must match the bands
+    // that contain it, e.g. 24–24 months belongs to both 1–2 yrs and 2–4 yrs.
     const overlaps =
-      listing.ages.minMonths < band.range.maxMonths &&
-      listing.ages.maxMonths > band.range.minMonths;
+      listing.ages.minMonths <= band.range.maxMonths &&
+      listing.ages.maxMonths >= band.range.minMonths;
     if (!overlaps) return false;
   }
 

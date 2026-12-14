@@ -216,7 +216,7 @@ function fromDraft(listing: Listing, draft: Draft): Listing {
 }
 
 /**
- * Admin review queue: sign in, fix a record, approve or reject it.
+ * Admin listings: sign in, fix a record, approve or reject it.
  *
  * @returns The admin page.
  */
@@ -413,7 +413,7 @@ export default function AdminPage() {
         >
           <h1 className="text-lg font-semibold text-stone-900">Admin sign-in</h1>
           <p className="text-xs text-stone-500">
-            Review queue for West Midlands baby groups.
+            Listings for West Midlands baby groups.
           </p>
           <label className="block text-xs font-medium text-stone-600">
             Email
@@ -476,7 +476,7 @@ export default function AdminPage() {
     <div className="flex h-dvh flex-col">
       <AdminHeader
         view="queue"
-        title="Review queue"
+        title="Listings"
         email={user.email ?? ""}
         onSignOut={() => void signOut(auth)}
       >

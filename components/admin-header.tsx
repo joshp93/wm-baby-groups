@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 export type AdminView = "queue" | "sources" | "new";
 
 const SECTIONS: Array<{ view: AdminView; href: string; label: string }> = [
-  { view: "queue", href: "/admin", label: "Review queue" },
+  { view: "queue", href: "/admin", label: "Listings" },
   { view: "sources", href: "/admin/sources", label: "Sources" },
 ];
 

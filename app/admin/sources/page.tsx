@@ -33,6 +33,40 @@ interface RunSummary {
   durationMs?: number;
 }
 
+interface RunTotals {
+  runCount: number;
+  hasCost: boolean;
+  costUsd: number;
+  promptTokens: number;
+  completionTokens: number;
+}
+
+/**
+ * Totals estimated cost and token usage across the listed runs.
+ *
+ * @param runs Runs shown in the recent runs table.
+ * @returns Combined cost and token counts.
+ */
+function summariseRuns(runs: RunSummary[]): RunTotals {
+  return runs.reduce<RunTotals>(
+    (totals, run) => ({
+      runCount: totals.runCount + 1,
+      hasCost: totals.hasCost || typeof run.costUsd === "number",
+      costUsd: totals.costUsd + (run.costUsd ?? 0),
+      promptTokens: totals.promptTokens + (run.usage?.promptTokens ?? 0),
+      completionTokens:
+        totals.completionTokens + (run.usage?.completionTokens ?? 0),
+    }),
+    {
+      runCount: 0,
+      hasCost: false,
+      costUsd: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+    },
+  );
+}
+
 /**
  * Builds the Cloud Console link for an execution.
  *
@@ -263,6 +297,8 @@ export default function SourcesPage() {
       setBusy(false);
     }
   };
+
+  const runTotals = summariseRuns(runs);
 
   if (user === undefined) {
     return <p className="p-8 text-sm text-stone-500">Checking sign-in…</p>;
@@ -498,6 +534,25 @@ export default function SourcesPage() {
                   </tr>
                 ) : null}
               </tbody>
+              {runs.length > 0 ? (
+                <tfoot className="bg-stone-50 font-medium text-stone-700">
+                  <tr>
+                    <td className="px-3 py-2" colSpan={4}>
+                      Total (last {runTotals.runCount} runs, est.)
+                      <span className="ml-2 font-normal text-stone-500">
+                        {runTotals.promptTokens.toLocaleString("en-GB")} prompt
+                        / {runTotals.completionTokens.toLocaleString("en-GB")}{" "}
+                        completion tokens
+                      </span>
+                    </td>
+                    <td className="px-3 py-2">
+                      {runTotals.hasCost
+                        ? `$${runTotals.costUsd.toFixed(4)}`
+                        : "—"}
+                    </td>
+                  </tr>
+                </tfoot>
+              ) : null}
             </table>
           </div>
         </section>

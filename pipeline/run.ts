@@ -485,6 +485,10 @@ async function main(): Promise<void> {
     !nothingListed &&
     isSignificantDrop(previousRun?.counts.published ?? 0, published);
 
+  const costUsd = extraction.usage
+    ? estimateCostUsd(extraction.usage)
+    : undefined;
+
   const diff: RunDiff = {
     runId,
     sourceId: source.id,
@@ -506,7 +510,7 @@ async function main(): Promise<void> {
     ...(extraction.usage
       ? {
           usage: extraction.usage,
-          costUsd: estimateCostUsd(extraction.usage),
+          costUsd,
         }
       : {}),
     durationMs: Date.now() - Date.parse(startedAt),
@@ -539,9 +543,9 @@ async function main(): Promise<void> {
       `-${missing.length} missing, ${expired.length} expired, ${unchanged} unchanged`,
   );
 
-  if (extraction.usage) {
+  if (extraction.usage && typeof costUsd === "number") {
     console.log(
-      `cost        $${estimateCostUsd(extraction.usage).toFixed(4)} ` +
+      `cost        $${costUsd.toFixed(4)} ` +
         `(${extraction.usage.promptTokens} in / ${extraction.usage.completionTokens} out)`,
     );
   }
