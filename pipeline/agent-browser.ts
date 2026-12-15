@@ -21,6 +21,10 @@ const MAX_BATCH_ITEMS = 30;
 const MAX_ITEMS = 40;
 const CLICK_WAIT_MS = 700;
 
+/** Browser-like UA, with a project suffix; some sites refuse non-Mozilla UAs. */
+const USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 wm-baby-groups/0.1 (+https://github.com/joshp93/wm-baby-groups)";
+
 /**
  * Elements a source can present as "items" to click into: table rows, ARIA
  * rows, cards, list entries and links that are not already inside a card.
@@ -114,6 +118,7 @@ interface PageSnapshot {
   text: string;
   items: Array<{ index: number; label: string }>;
   images: Array<{ index: number; label: string }>;
+  links: Array<{ label: string; url: string }>;
   truncated: boolean;
 }
 
@@ -166,6 +171,8 @@ function systemPrompt(): string {
     "How to work:",
     "- Start by calling open_url on the source URL.",
     "- The result lists numbered items. If details are behind items (table rows, cards), call click_items with all the indices you need, or click_item for a single one. Each returns only the text that appeared for that item, so a batch is much cheaper than one call per item.",
+    "- Buttons, radio options and submit controls are listed as clickable items too; use them when a page asks you to choose a class or age tab or press a button to see availability. Click one such control at a time with click_item, then read_page: selecting a tab or button can reload the page.",
+    "- The snapshot also lists the page's links with their URLs. Open one directly with open_url when it leads to venue details, an info page or a timetable instead of guessing URLs; never guess URL paths.",
     "- If several items are the same group on different days (headings that differ only by weekday), record them as ONE session with all those days and times, not one record per day.",
     "- If part of the page is hidden behind a 'Read more' / 'Show more' control, that control is listed as an item: click it and use the text it reveals.",
     "- Pages may print details only in images (posters, flyers, timetables). The snapshot lists visible images; call view_image with an index to look at one and read its text.",
@@ -341,10 +348,34 @@ async function collectItems(page: Page): Promise<ItemRef[]> {
         return expand.test(label);
       });
 
+      const controls: Element[] = [];
+      for (const control of Array.from(
+        document.querySelectorAll(
+          "button, [role='button'], input[type='radio'], input[type='checkbox'], input[type='submit'], input[type='button']",
+        ),
+      )) {
+        if (base.includes(control)) continue;
+        let target: Element = control;
+        if (
+          control instanceof HTMLInputElement &&
+          (control.type === "radio" || control.type === "checkbox") &&
+          control.id
+        ) {
+          const label = document.querySelector(`label[for="${control.id}"]`);
+          if (label) target = label;
+        }
+        if (!controls.includes(target)) controls.push(target);
+      }
+
+      const candidates: Element[] = [];
+      for (const element of [...base, ...extras, ...controls]) {
+        if (!candidates.includes(element)) candidates.push(element);
+      }
+
       const items: Array<{ index: number; label: string }> = [];
       let index = 0;
 
-      for (const element of [...base, ...extras]) {
+      for (const element of candidates) {
         if (items.length >= maxItems) break;
         if (!(element as HTMLElement).offsetParent && element.tagName !== "BODY") {
           continue;
@@ -357,10 +388,13 @@ async function collectItems(page: Page): Promise<ItemRef[]> {
           continue;
         }
 
-        const label = ((element as HTMLElement).innerText ?? "")
-          .replace(/\s+/g, " ")
-          .trim()
-          .slice(0, 120);
+        const raw =
+          (element as HTMLElement).innerText ||
+          (element as HTMLInputElement).value ||
+          element.getAttribute("aria-label") ||
+          element.getAttribute("title") ||
+          "";
+        const label = raw.replace(/\s+/g, " ").trim().slice(0, 120);
         if (!label) continue;
 
         element.setAttribute("data-wm-item", String(index));
@@ -419,10 +453,81 @@ async function listImages(
 }
 
 /**
+ * Lists internal links on the page so the model can open detail pages directly.
+ *
+ * @param page Playwright page.
+ * @returns Link labels and absolute URLs, capped and deduplicated.
+ */
+async function collectLinks(
+  page: Page,
+): Promise<Array<{ label: string; url: string }>> {
+  const links = await page.evaluate(() => {
+    const seen = new Set<string>();
+    const out: Array<{ label: string; url: string }> = [];
+    const all = Array.from(document.querySelectorAll("a[href]")).filter(
+      (anchor) =>
+        !/^#/.test(anchor.getAttribute("href") ?? "") &&
+        Boolean((anchor as HTMLElement).offsetParent) &&
+        !anchor.closest(
+          "header, footer, nav, [role='banner'], [role='navigation'], [role='contentinfo']",
+        ),
+    );
+    const inRows = all.filter((anchor) => Boolean(anchor.closest("tr")));
+    const ordered = [
+      ...inRows,
+      ...all.filter((anchor) => !inRows.includes(anchor)),
+    ];
+
+    for (const anchor of ordered) {
+      if (out.length >= 25) break;
+
+      const href = (anchor as HTMLAnchorElement).href.split("#")[0];
+      if (!/^https?:/i.test(href) || seen.has(href)) continue;
+
+      const text = (
+        (anchor as HTMLElement).innerText ||
+        anchor.getAttribute("aria-label") ||
+        ""
+      )
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 80);
+      if (!text) continue;
+
+      const container = anchor.closest("tr, article, li");
+      const context = container
+        ? ((container as HTMLElement).innerText ?? "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 70)
+        : "";
+      const label =
+        context && text.length < 18 && !context.startsWith(text)
+          ? `${text} — ${context}`
+          : text;
+
+      seen.add(href);
+      out.push({ label, url: href });
+    }
+
+    return out;
+  });
+
+  const origin = new URL(page.url()).origin;
+  return links.filter((link) => {
+    try {
+      return new URL(link.url).origin === origin;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
  * Summarises the visible page for the model.
  *
  * @param page Playwright page.
- * @returns URL, title, capped text, clickable items and visible images.
+ * @returns URL, title, capped text, clickable items, visible images and links.
  */
 async function snapshot(page: Page): Promise<PageSnapshot> {
   const title = await page.title();
@@ -434,6 +539,7 @@ async function snapshot(page: Page): Promise<PageSnapshot> {
     text: trimmed.slice(0, MAX_PAGE_CHARS),
     items: await collectItems(page),
     images: await listImages(page),
+    links: await collectLinks(page),
     truncated: trimmed.length > MAX_PAGE_CHARS,
   };
 }
@@ -468,7 +574,11 @@ async function clickItems(page: Page, indices: number[]): Promise<unknown> {
       continue;
     }
 
-    const label = (await item.innerText().catch(() => ""))
+    const label = (
+      (await item.innerText().catch(() => "")) ||
+      (await item.getAttribute("value").catch(() => "")) ||
+      ""
+    )
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 100);
@@ -491,7 +601,12 @@ async function clickItems(page: Page, indices: number[]): Promise<unknown> {
   clicked.sort((a, b) => a.index - b.index);
   const current = await snapshot(page);
 
-  return { url: current.url, clicked, items: current.items };
+  return {
+    url: current.url,
+    clicked,
+    items: current.items,
+    links: current.links,
+  };
 }
 
 /**
@@ -521,10 +636,7 @@ async function imageSourceAt(page: Page, index: number): Promise<string | null> 
 async function imageAsDataUrl(src: string): Promise<string> {
   const response = await fetch(src, {
     signal: AbortSignal.timeout(30_000),
-    headers: {
-      "user-agent":
-        "wm-baby-groups/0.1 (+https://github.com/joshp93/wm-baby-groups)",
-    },
+    headers: { "user-agent": USER_AGENT },
   });
   if (!response.ok) throw new Error(`image fetch failed: ${response.status}`);
 
@@ -552,8 +664,6 @@ async function imageAsDataUrl(src: string): Promise<string> {
 async function scrollThroughPage(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const step = Math.max(300, Math.floor(window.innerHeight * 0.8));
-    const pause = (ms: number) =>
-      new Promise((resolve) => setTimeout(resolve, ms));
 
     let y = 0;
     let bottomPasses = 0;
@@ -561,7 +671,7 @@ async function scrollThroughPage(page: Page): Promise<void> {
     for (let pass = 0; pass < 25; pass += 1) {
       const height = document.documentElement.scrollHeight;
       window.scrollTo(0, y);
-      await pause(120);
+      await new Promise((resolve) => setTimeout(resolve, 120));
 
       if (y + window.innerHeight >= height - 2) {
         bottomPasses += 1;
@@ -574,7 +684,7 @@ async function scrollThroughPage(page: Page): Promise<void> {
     }
 
     window.scrollTo(0, 0);
-    await pause(100);
+    await new Promise((resolve) => setTimeout(resolve, 100));
   });
 }
 
@@ -716,9 +826,7 @@ export async function extractWithBrowserAgent({
       ...(channel ? { channel } : {}),
     }));
 
-  const page = await browser.newPage({
-    userAgent: "wm-baby-groups/0.1 (+https://github.com/joshp93/wm-baby-groups)",
-  });
+  const page = await browser.newPage({ userAgent: USER_AGENT });
 
   const messages: ChatMessage[] = [
     { role: "system", content: systemPrompt() },
