@@ -1,0 +1,218 @@
+"use client";
+
+import { useEffect, useId, useRef, useState } from "react";
+import {
+  resolveLocation,
+  suggestLocations,
+  type LocationSuggestion,
+  type ResolvedLocation,
+} from "@/lib/geocoder";
+
+interface AddressSearchFieldProps {
+  label?: string;
+  hint?: string;
+  placeholder?: string;
+  onSelect: (location: ResolvedLocation) => void;
+  className?: string;
+}
+
+/**
+ * Address/postcode search box that autocompletes and returns selected fields.
+ *
+ * @param props Label, hint, placeholder, selection callback and wrapper class.
+ * @returns The search input and suggestion list.
+ */
+export function AddressSearchField({
+  label = "Find address or postcode",
+  hint = "Select an address to fill the fields below, or enter them manually.",
+  placeholder = "Search address or postcode",
+  onSelect,
+  className = "",
+}: AddressSearchFieldProps) {
+  const inputId = useId();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const lookupRef = useRef<AbortController | null>(null);
+  const [query, setQuery] = useState("");
+  const [suggestions, setSuggestions] = useState<LocationSuggestion[]>([]);
+  const [open, setOpen] = useState(false);
+  const [highlight, setHighlight] = useState(-1);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(event.target as Node)
+      ) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, []);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) return;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      setLoading(true);
+      suggestLocations(trimmed, controller.signal)
+        .then((results) => {
+          if (controller.signal.aborted) return;
+          setSuggestions(results);
+          setHighlight(results.length > 0 ? 0 : -1);
+          setOpen(true);
+          setLoading(false);
+        })
+        .catch(() => {
+          if (controller.signal.aborted) return;
+          setSuggestions([]);
+          setOpen(true);
+          setLoading(false);
+        });
+    }, 250);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query]);
+
+  useEffect(() => {
+    return () => lookupRef.current?.abort();
+  }, []);
+
+  const choose = async (suggestion: LocationSuggestion) => {
+    setOpen(false);
+    setSuggestions([]);
+    setLoading(false);
+    lookupRef.current?.abort();
+    const controller = new AbortController();
+    lookupRef.current = controller;
+
+    try {
+      const resolved = await resolveLocation(suggestion, controller.signal);
+      if (!resolved) return;
+      setQuery(resolved.label);
+      onSelect(resolved);
+    } catch {
+      // Leave the manually editable fields alone if the lookup fails.
+    }
+  };
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!open || suggestions.length === 0) {
+      if (event.key === "Escape") setOpen(false);
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setHighlight((current) =>
+        Math.min(suggestions.length - 1, Math.max(-1, current) + 1),
+      );
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setHighlight((current) => Math.max(0, current - 1));
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void choose(suggestions[highlight] ?? suggestions[0]);
+      return;
+    }
+    if (event.key === "Escape") setOpen(false);
+  };
+
+  return (
+    <div ref={containerRef} className={className}>
+      <label
+        htmlFor={inputId}
+        className="block text-xs font-medium text-stone-600"
+      >
+        {label}
+      </label>
+      <div className="relative mt-1">
+        <svg
+          viewBox="0 0 20 20"
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-stone-400"
+        >
+          <path
+            d="M10 17s5-4.4 5-8a5 5 0 1 0-10 0c0 3.6 5 8 5 8Z"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            strokeLinejoin="round"
+          />
+          <circle cx="10" cy="9" r="1.6" fill="currentColor" />
+        </svg>
+        <input
+          id={inputId}
+          type="search"
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setSuggestions([]);
+            setOpen(false);
+            if (event.target.value.trim().length < 2) setLoading(false);
+          }}
+          onFocus={() => {
+            if (suggestions.length > 0) setOpen(true);
+          }}
+          onKeyDown={handleKeyDown}
+          placeholder={placeholder}
+          autoComplete="off"
+          className="w-full rounded-lg border border-stone-200 bg-white py-2 pr-3 pl-9 text-sm text-stone-900 outline-none placeholder:text-stone-400 focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20"
+        />
+        {loading ? (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 right-3 size-3.5 -translate-y-1/2 animate-spin rounded-full border-2 border-stone-300 border-t-teal-700"
+          />
+        ) : null}
+
+        {open ? (
+          <ul
+            role="listbox"
+            className="absolute inset-x-0 top-full z-40 mt-1 max-h-56 overflow-y-auto rounded-xl border border-stone-200 bg-white py-1 shadow-xl"
+          >
+            {suggestions.length > 0 ? (
+              suggestions.map((suggestion, index) => (
+                <li
+                  key={suggestion.id}
+                  role="option"
+                  aria-selected={index === highlight}
+                >
+                  <button
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={() => setHighlight(index)}
+                    onClick={() => void choose(suggestion)}
+                    className={`block w-full px-3 py-2 text-left text-xs leading-snug ${
+                      index === highlight
+                        ? "bg-teal-50 text-teal-900"
+                        : "text-stone-700"
+                    }`}
+                  >
+                    {suggestion.label}
+                  </button>
+                </li>
+              ))
+            ) : (
+              <li className="px-3 py-2 text-xs text-stone-500">
+                {loading
+                  ? "Searching…"
+                  : "No matching addresses — try including the postcode"}
+              </li>
+            )}
+          </ul>
+        ) : null}
+      </div>
+      {hint ? <p className="mt-1 text-[11px] text-stone-500">{hint}</p> : null}
+    </div>
+  );
+}

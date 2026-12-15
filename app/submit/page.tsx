@@ -3,6 +3,7 @@
 import { httpsCallable } from "firebase/functions";
 import Link from "next/link";
 import { useState } from "react";
+import { AddressSearchField } from "@/components/address-search-field";
 import { TAGS } from "@/lib/tags";
 import { functions } from "../admin/firebase";
 
@@ -13,6 +14,9 @@ const callSubmit = httpsCallable<
     datesTimes: string;
     webLink: string;
     tags: string[];
+    venueName: string;
+    addressLines: string[];
+    postcode: string;
     website: string;
   },
   { id: string }
@@ -29,6 +33,9 @@ export default function SubmitPage() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [datesTimes, setDatesTimes] = useState("");
+  const [venueName, setVenueName] = useState("");
+  const [addressLines, setAddressLines] = useState("");
+  const [postcode, setPostcode] = useState("");
   const [webLink, setWebLink] = useState("");
   const [tags, setTags] = useState<string[]>([]);
   const [website, setWebsite] = useState("");
@@ -52,7 +59,20 @@ export default function SubmitPage() {
     setError(null);
 
     try {
-      await callSubmit({ title, description, datesTimes, webLink, tags, website });
+      await callSubmit({
+        title,
+        description,
+        datesTimes,
+        webLink,
+        tags,
+        venueName,
+        addressLines: addressLines
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean),
+        postcode,
+        website,
+      });
       setSent(true);
     } catch (caught) {
       setError(
@@ -142,6 +162,53 @@ export default function SubmitPage() {
             maxLength={500}
           />
         </label>
+
+        <div className="space-y-3 rounded-xl border border-stone-100 bg-stone-50/60 p-3">
+          <AddressSearchField
+            label="Venue address"
+            hint="Search for the venue or postcode to fill the fields below, or just type them in manually."
+            onSelect={(location) => {
+              if (location.venueName) setVenueName(location.venueName);
+              if (location.addressLines.length > 0) {
+                setAddressLines(location.addressLines.join("\n"));
+              }
+              if (location.postcode) setPostcode(location.postcode);
+            }}
+          />
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-xs font-medium text-stone-600">
+              Venue
+              <input
+                value={venueName}
+                onChange={(event) => setVenueName(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-sm"
+                placeholder="e.g. Rowley Family Hub"
+              />
+            </label>
+            <label className="block text-xs font-medium text-stone-600">
+              Postcode
+              <input
+                value={postcode}
+                onChange={(event) => setPostcode(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-sm"
+                placeholder="e.g. B65 8JY"
+              />
+            </label>
+            <label className="block text-xs font-medium text-stone-600 sm:col-span-2">
+              Address lines{" "}
+              <span className="font-normal text-stone-400">
+                (one per line)
+              </span>
+              <textarea
+                value={addressLines}
+                onChange={(event) => setAddressLines(event.target.value)}
+                rows={2}
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-sm"
+                placeholder="Street, area, town"
+              />
+            </label>
+          </div>
+        </div>
 
         <label className="block text-xs font-medium text-stone-600">
           Web link

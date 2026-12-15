@@ -24,6 +24,8 @@ const EMPTY_FILTERS: Filters = {
   ageBand: null,
   freeOnly: false,
   tags: [],
+  location: null,
+  radiusMiles: 5,
 };
 
 /**
@@ -167,17 +169,20 @@ export function MapApp() {
           <MapCanvas
             features={features}
             selectedId={selectedId}
+            location={filters.location}
+            radiusMiles={filters.radiusMiles}
             onSelect={handleSelect}
           />
 
           {selectedListing && today ? (
-            <div className="pointer-events-none absolute bottom-4 left-4 z-30 hidden max-h-[calc(100%-2rem)] w-[380px] lg:block">
-              <div className="pointer-events-auto max-h-full">
+            <div className="pointer-events-none absolute bottom-4 left-4 z-30 hidden w-[380px] lg:block">
+              <div className="pointer-events-auto">
                 <ListingDetail
                   listing={selectedListing}
                   sessions={selectedSessions}
                   today={today}
                   onClose={() => handleSelect(null)}
+                  className="max-h-[calc(100dvh-6rem)]"
                 />
               </div>
             </div>

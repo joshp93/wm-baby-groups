@@ -513,7 +513,7 @@ const CreateListingSchema = z.object({
       email: z.string().email().optional(),
     })
     .optional(),
-  bookingUrl: z.string().url().optional(),
+  bookingUrl: z.string().trim().min(1).max(300).optional(),
   sourceUrl: z.string().url(),
   sourceName: z.string().min(1).max(120).default("Manual entry"),
 });
@@ -734,6 +734,9 @@ const SubmissionSchema = z.object({
   datesTimes: z.string().min(3).max(500),
   webLink: z.string().url().or(z.literal("")).default(""),
   tags: z.array(z.string()).max(6).default([]),
+  venueName: z.string().max(160).default(""),
+  addressLines: z.array(z.string().max(160)).max(8).default([]),
+  postcode: z.string().max(16).default(""),
   /** Honeypot: real people leave this empty. */
   website: z.string().max(0).optional(),
 });
@@ -799,6 +802,9 @@ export const submitListing = onCall(async (request) => {
     datesTimes: input.datesTimes,
     webLink: input.webLink || null,
     tags: input.tags,
+    venueName: input.venueName,
+    addressLines: input.addressLines,
+    postcode: input.postcode,
     status: "pending",
     createdAt: now,
   });

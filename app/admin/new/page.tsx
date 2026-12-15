@@ -8,6 +8,7 @@ import {
 } from "firebase/auth";
 import { httpsCallable } from "firebase/functions";
 import { useCallback, useEffect, useState } from "react";
+import { AddressSearchField } from "@/components/address-search-field";
 import { AdminHeader } from "@/components/admin-header";
 import { WEEKDAY_CODES } from "@/lib/schema";
 import { TAGS } from "@/lib/tags";
@@ -20,6 +21,9 @@ interface Submission {
   datesTimes: string;
   webLink?: string | null;
   tags?: string[];
+  venueName?: string;
+  addressLines?: string[];
+  postcode?: string;
   createdAt?: string;
 }
 
@@ -167,12 +171,15 @@ export default function NewListingPage() {
       submissionId: submission.id,
       title: submission.title,
       description: submission.description,
+      venueName: submission.venueName ?? "",
+      addressLines: (submission.addressLines ?? []).join("\n"),
+      postcode: submission.postcode ?? "",
       tags: (submission.tags ?? []).filter((tag) => tag in TAGS),
       sourceUrl: submission.webLink ?? "",
       bookingUrl: submission.webLink ?? "",
     });
     setNotice(
-      "suggestion loaded — check the dates and times, add the venue and postcode, then save",
+      "suggestion loaded — check the dates, venue and postcode, then save",
     );
   };
 
@@ -248,7 +255,9 @@ export default function NewListingPage() {
               },
             }
           : {}),
-        ...(form.bookingUrl ? { bookingUrl: form.bookingUrl } : {}),
+        ...(form.bookingUrl.trim()
+          ? { bookingUrl: form.bookingUrl.trim() }
+          : {}),
         sourceUrl: form.sourceUrl,
         sourceName: form.sourceName,
       });
@@ -323,6 +332,20 @@ export default function NewListingPage() {
               Description
               <textarea value={form.description} onChange={(event) => set("description", event.target.value)} rows={3} className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm" />
             </label>
+            <AddressSearchField
+              className="sm:col-span-2"
+              onSelect={(location) =>
+                setForm((current) => ({
+                  ...current,
+                  venueName: location.venueName || current.venueName,
+                  addressLines:
+                    location.addressLines.length > 0
+                      ? location.addressLines.join("\n")
+                      : current.addressLines,
+                  postcode: location.postcode || current.postcode,
+                }))
+              }
+            />
             <label className="block text-xs font-medium text-stone-600">
               Venue
               <input value={form.venueName} onChange={(event) => set("venueName", event.target.value)} className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm" required />
@@ -463,8 +486,8 @@ export default function NewListingPage() {
               <input type="email" value={form.email} onChange={(event) => set("email", event.target.value)} className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm" />
             </label>
             <label className="block text-xs font-medium text-stone-600">
-              Booking link
-              <input type="url" value={form.bookingUrl} onChange={(event) => set("bookingUrl", event.target.value)} className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm" />
+              Booking link <span className="font-normal text-stone-400">(optional)</span>
+              <input value={form.bookingUrl} onChange={(event) => set("bookingUrl", event.target.value)} placeholder="https://… or e.g. Pay on arrival" className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm" />
             </label>
             <label className="block text-xs font-medium text-stone-600">
               Source link

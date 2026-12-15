@@ -3,6 +3,9 @@ import type { AgeRange, Filters, Listing, Occurrence } from "./types";
 /** Days of sessions shown on the map at once. */
 export const WINDOW_DAYS = 14;
 
+const EARTH_RADIUS_MILES = 3958.8;
+const WEEKDAY_CODES = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
+
 const timeFormatter = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
   hour: "2-digit",
@@ -198,6 +201,16 @@ export function matchesFilters(listing: Listing, filters: Filters): boolean {
     return false;
   }
 
+  if (filters.location) {
+    const distance = distanceMiles(
+      listing.venue.lat,
+      listing.venue.lng,
+      filters.location.lat,
+      filters.location.lng,
+    );
+    if (distance > filters.radiusMiles) return false;
+  }
+
   if (query) {
     const haystack = [
       listing.title,
@@ -214,6 +227,71 @@ export function matchesFilters(listing: Listing, filters: Filters): boolean {
   }
 
   return true;
+}
+
+/**
+ * Great-circle distance between two points in miles.
+ *
+ * @param fromLat First latitude.
+ * @param fromLng First longitude.
+ * @param toLat Second latitude.
+ * @param toLng Second longitude.
+ * @returns Distance in miles.
+ */
+export function distanceMiles(
+  fromLat: number,
+  fromLng: number,
+  toLat: number,
+  toLng: number,
+): number {
+  const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
+  const deltaLat = toRadians(toLat - fromLat);
+  const deltaLng = toRadians(toLng - fromLng);
+  const a =
+    Math.sin(deltaLat / 2) ** 2 +
+    Math.cos(toRadians(fromLat)) *
+      Math.cos(toRadians(toLat)) *
+      Math.sin(deltaLng / 2) ** 2;
+  return 2 * EARTH_RADIUS_MILES * Math.asin(Math.sqrt(a));
+}
+
+/**
+ * Checks whether a listing runs on a given weekday.
+ *
+ * Weekly recurring rules use every printed BYDAY; monthly nth-weekday rules
+ * use the weekday part; one-offs use the date's weekday.
+ *
+ * @param listing Listing to test.
+ * @param day Weekday number, 0 = Sunday.
+ * @returns True when the schedule includes that weekday.
+ */
+export function listingMatchesDay(listing: Listing, day: number): boolean {
+  const schedule = listing.schedule;
+  if (!schedule) return false;
+
+  const code = WEEKDAY_CODES[day];
+  if (!code) return false;
+
+  if (schedule.kind === "oneoff") {
+    const date = new Date(`${schedule.dtstart.slice(0, 10)}T00:00:00Z`);
+    return !Number.isNaN(date.getTime()) && date.getUTCDay() === day;
+  }
+
+  const byday = /BYDAY=([A-Z0-9,]+)/i.exec(schedule.rrule ?? "")?.[1];
+  if (byday) {
+    const codes = byday
+      .split(",")
+      .map((entry) => /([A-Z]{2})$/i.exec(entry)?.[1]?.toUpperCase())
+      .filter((entry): entry is string => Boolean(entry));
+    if (codes.length > 0) return codes.includes(code);
+  }
+
+  if (/FREQ=MONTHLY/i.test(schedule.rrule ?? "")) {
+    const date = new Date(`${schedule.dtstart.slice(0, 10)}T00:00:00Z`);
+    return !Number.isNaN(date.getTime()) && date.getUTCDay() === day;
+  }
+
+  return false;
 }
 
 /**

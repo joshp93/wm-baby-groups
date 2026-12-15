@@ -1,14 +1,18 @@
 "use client";
 
+import { useState } from "react";
 import { AGE_BANDS, DAY_LABELS } from "@/lib/listings";
 import { activityTags } from "@/lib/tags";
 import type { Filters } from "@/lib/types";
+import { LocationSearch } from "./location-search";
 
 interface FilterBarProps {
   filters: Filters;
   resultCount: number;
   onChange: (patch: Partial<Filters>) => void;
   onReset: () => void;
+  showLocation?: boolean;
+  resultSuffix?: string;
 }
 
 const CHIP_BASE =
@@ -18,8 +22,8 @@ const CHIP_OFF =
 const CHIP_ON = "border-teal-700 bg-teal-700 text-white";
 
 /**
- * Renders the search box, day and age selectors, activity chips and the free
- * toggle.
+ * Renders the search box, optional address/radius filter, day and age
+ * selectors, activity chips and the free toggle.
  *
  * @param props Current filters, result count and change handlers.
  * @returns The filter panel.
@@ -29,13 +33,17 @@ export function FilterBar({
   resultCount,
   onChange,
   onReset,
+  showLocation = true,
+  resultSuffix = "in the next two weeks",
 }: FilterBarProps) {
+  const [resetToken, setResetToken] = useState(0);
   const hasFilters =
     filters.query !== "" ||
     filters.day !== null ||
     filters.ageBand !== null ||
     filters.freeOnly ||
-    filters.tags.length > 0;
+    filters.tags.length > 0 ||
+    filters.location !== null;
 
   const toggleTag = (tag: string) => {
     onChange({
@@ -45,10 +53,25 @@ export function FilterBar({
     });
   };
 
+  const reset = () => {
+    setResetToken((token) => token + 1);
+    onReset();
+  };
+
   return (
-    <div className="space-y-3 border-b border-stone-200 bg-white p-4 lg:max-h-[60dvh] lg:overflow-y-auto">
+    <div className="space-y-3 border-b border-stone-200 bg-white p-4 lg:max-h-[65dvh] lg:overflow-y-auto">
+      {showLocation ? (
+        <LocationSearch
+          key={resetToken}
+          location={filters.location}
+          radiusMiles={filters.radiusMiles}
+          onLocationChange={(location) => onChange({ location })}
+          onRadiusChange={(radiusMiles) => onChange({ radiusMiles })}
+        />
+      ) : null}
+
       <label className="relative block">
-        <span className="sr-only">Search groups</span>
+        <span className="sr-only">Free text filter</span>
         <svg
           viewBox="0 0 20 20"
           aria-hidden="true"
@@ -66,7 +89,7 @@ export function FilterBar({
           type="search"
           value={filters.query}
           onChange={(event) => onChange({ query: event.target.value })}
-          placeholder="Search groups, venues or areas"
+          placeholder="Free text filter"
           className="w-full rounded-xl border border-stone-200 bg-stone-50 py-2.5 pr-3 pl-9 text-sm text-stone-900 outline-none placeholder:text-stone-400 focus:border-teal-600 focus:bg-white focus:ring-2 focus:ring-teal-600/20"
         />
       </label>
@@ -104,7 +127,7 @@ export function FilterBar({
         {hasFilters ? (
           <button
             type="button"
-            onClick={onReset}
+            onClick={reset}
             className="shrink-0 text-xs font-medium text-teal-700 underline-offset-2 hover:underline"
           >
             Clear
@@ -148,7 +171,8 @@ export function FilterBar({
 
       <p className="text-xs text-stone-500">
         <span className="font-semibold text-stone-800">{resultCount}</span>{" "}
-        {resultCount === 1 ? "listing" : "listings"} in the next two weeks
+        {resultCount === 1 ? "listing" : "listings"}
+        {resultSuffix ? ` ${resultSuffix}` : ""}
       </p>
     </div>
   );

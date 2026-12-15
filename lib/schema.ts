@@ -151,7 +151,8 @@ export const ListingSchema = z
     schedule: ScheduleSchema.nullable(),
     venue: VenueSchema,
     price: PriceSchema,
-    bookingUrl: z.string().url().optional(),
+    /** A booking URL, or free text such as "Pay on arrival". */
+    bookingUrl: z.string().trim().min(1).max(300).optional(),
     sourceUrl: z.string().url(),
     sourceName: z.string().min(1),
     contact: ContactSchema.optional(),

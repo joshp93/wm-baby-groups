@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { getApp } from "firebase/app";
 import {
   onAuthStateChanged,
@@ -89,6 +90,31 @@ function executionConsoleUrl(execution: string | undefined): string | null {
   if (!project || !name) return null;
 
   return `https://console.cloud.google.com/run/jobs/executions/details/${region}/${name}?project=${project}`;
+}
+
+/**
+ * Builds a Cloud Logging link for one source's lines in a recorded run.
+ *
+ * @param run Recorded source run.
+ * @returns Logs Explorer URL, or null when no project is configured.
+ */
+function runConsoleUrl(run: RunSummary): string | null {
+  const project = getApp().options.projectId;
+  const started = new Date(run.generatedAt);
+  if (!project || Number.isNaN(started.getTime())) return null;
+
+  const duration = Math.max(0, run.durationMs ?? 0);
+  const from = new Date(started.getTime() - 5_000).toISOString();
+  const to = new Date(started.getTime() + duration + 60_000).toISOString();
+  const query = [
+    'resource.type="cloud_run_job"',
+    'resource.labels.job_name="wm-baby-groups-pipeline"',
+    `textPayload:"[${run.sourceId}]"`,
+    `timestamp>="${from}"`,
+    `timestamp<="${to}"`,
+  ].join(" AND ");
+
+  return `https://console.cloud.google.com/logs/query;query=${encodeURIComponent(query)};storageScope=project?project=${encodeURIComponent(project)}`;
 }
 
 /**
@@ -500,32 +526,60 @@ export default function SourcesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
-                {runs.map((item) => (
-                  <tr key={item.runId}>
-                    <td className="px-3 py-2 text-stone-800">{item.sourceId}</td>
-                    <td className="px-3 py-2 text-stone-500">
-                      {new Date(item.generatedAt).toLocaleString("en-GB")}
-                    </td>
-                    <td className="px-3 py-2 text-stone-800">
-                      {formatDuration(item.durationMs)}
-                    </td>
-                    <td className="px-3 py-2 text-stone-800">
-                      {item.counts?.published ?? "—"}
-                    </td>
-                    <td
-                      className="px-3 py-2 text-stone-800"
-                      title={
-                        item.usage
-                          ? `${item.usage.promptTokens ?? 0} prompt / ${item.usage.completionTokens ?? 0} completion tokens`
-                          : undefined
-                      }
-                    >
-                      {typeof item.costUsd === "number"
-                        ? `$${item.costUsd.toFixed(4)}`
-                        : "—"}
-                    </td>
-                  </tr>
-                ))}
+                {runs.map((item) => {
+                  const consoleUrl = runConsoleUrl(item);
+                  const published = item.counts?.published;
+                  return (
+                    <tr key={item.runId}>
+                      <td className="px-3 py-2 text-stone-800">
+                        {consoleUrl ? (
+                          <a
+                            href={consoleUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Open this run's logs in Cloud Console"
+                            className="font-medium text-teal-700 hover:underline"
+                          >
+                            {item.sourceId}
+                          </a>
+                        ) : (
+                          item.sourceId
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-stone-500">
+                        {new Date(item.generatedAt).toLocaleString("en-GB")}
+                      </td>
+                      <td className="px-3 py-2 text-stone-800">
+                        {formatDuration(item.durationMs)}
+                      </td>
+                      <td className="px-3 py-2 text-stone-800">
+                        {typeof published === "number" ? (
+                          <Link
+                            href={`/admin?sourceId=${encodeURIComponent(item.sourceId)}`}
+                            title={`View ${item.sourceId} listings`}
+                            className="font-medium text-teal-700 hover:underline"
+                          >
+                            {published}
+                          </Link>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td
+                        className="px-3 py-2 text-stone-800"
+                        title={
+                          item.usage
+                            ? `${item.usage.promptTokens ?? 0} prompt / ${item.usage.completionTokens ?? 0} completion tokens`
+                            : undefined
+                        }
+                      >
+                        {typeof item.costUsd === "number"
+                          ? `$${item.costUsd.toFixed(4)}`
+                          : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
                 {runs.length === 0 ? (
                   <tr>
                     <td className="px-3 py-2 text-stone-500" colSpan={5}>

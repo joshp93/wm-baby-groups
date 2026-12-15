@@ -1,4 +1,5 @@
 import type { Listing } from "./types";
+import { isWebUrl } from "./links";
 import { describeSchedule } from "./schedule";
 
 const KML_NAMESPACE = "http://www.opengis.net/kml/2.2";
@@ -48,7 +49,9 @@ function renderPlacemark(listing: Listing): string {
       : "",
     `<br/>${escapeXml(listing.price.label)} · ${escapeXml(listing.tags.join(", "))}`,
     listing.bookingUrl
-      ? `<br/><a href="${escapeXml(listing.bookingUrl)}">Book</a>`
+      ? isWebUrl(listing.bookingUrl)
+        ? `<br/><a href="${escapeXml(listing.bookingUrl)}">Book</a>`
+        : `<br/>Booking: ${escapeXml(listing.bookingUrl)}`
       : "",
     `<br/><a href="${escapeXml(listing.sourceUrl)}">Source: ${escapeXml(listing.sourceName)}</a>`,
     `<br/><small>Checked ${escapeXml(listing.lastVerifiedAt)}</small>`,

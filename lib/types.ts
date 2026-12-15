@@ -19,10 +19,18 @@ export interface Occurrence {
   end: Date;
 }
 
+export interface LocationFilter {
+  label: string;
+  lat: number;
+  lng: number;
+}
+
 export interface Filters {
   query: string;
   day: number | null;
   ageBand: string | null;
   freeOnly: boolean;
   tags: string[];
+  location: LocationFilter | null;
+  radiusMiles: number;
 }

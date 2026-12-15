@@ -1,6 +1,8 @@
-import type { FeatureCollection, Point } from "geojson";
-import type { Listing, Occurrence } from "./types";
+import type { FeatureCollection, Point, Polygon } from "geojson";
+import type { Listing, LocationFilter, Occurrence } from "./types";
 import { pinColourFor } from "./tags";
+
+const EARTH_RADIUS_MILES = 3958.8;
 
 export interface ListingFeatureProperties {
   id: string;
@@ -70,5 +72,50 @@ export function buildFeatures(
         nextStart,
       },
     })),
+  };
+}
+
+/**
+ * Builds a polygon approximating the selected search radius.
+ *
+ * @param location Centre of the search.
+ * @param radiusMiles Radius in miles.
+ * @returns A single-polygon feature collection for MapLibre.
+ */
+export function buildRadiusFeature(
+  location: LocationFilter,
+  radiusMiles: number,
+): FeatureCollection<Polygon, { label: string }> {
+  const steps = 64;
+  const angular = Math.max(0, radiusMiles) / EARTH_RADIUS_MILES;
+  const lat1 = (location.lat * Math.PI) / 180;
+  const lng1 = (location.lng * Math.PI) / 180;
+  const ring: Array<[number, number]> = [];
+
+  for (let index = 0; index <= steps; index += 1) {
+    const bearing = (2 * Math.PI * index) / steps;
+    const lat2 = Math.asin(
+      Math.sin(lat1) * Math.cos(angular) +
+        Math.cos(lat1) * Math.sin(angular) * Math.cos(bearing),
+    );
+    const lng2 =
+      lng1 +
+      Math.atan2(
+        Math.sin(bearing) * Math.sin(angular) * Math.cos(lat1),
+        Math.cos(angular) - Math.sin(lat1) * Math.sin(lat2),
+      );
+    const lng = ((lng2 * 180) / Math.PI + 540) % 360 - 180;
+    ring.push([lng, (lat2 * 180) / Math.PI]);
+  }
+
+  return {
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        properties: { label: location.label },
+        geometry: { type: "Polygon", coordinates: [ring] },
+      },
+    ],
   };
 }

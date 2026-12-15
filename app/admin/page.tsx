@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   onAuthStateChanged,
   sendPasswordResetEmail,
@@ -10,10 +11,14 @@ import {
   type User,
 } from "firebase/auth";
 import { httpsCallable } from "firebase/functions";
+import { AddressSearchField } from "@/components/address-search-field";
 import { AdminHeader } from "@/components/admin-header";
+import { FilterBar } from "@/components/filter-bar";
+import { listingMatchesDay, matchesFilters } from "@/lib/listings";
 import { ListingSchema, type Listing } from "@/lib/schema";
 import { buildMonthlySchedule, buildSchedule } from "@/lib/schedule-build";
 import { TAGS } from "@/lib/tags";
+import type { Filters } from "@/lib/types";
 import { auth, functions } from "./firebase";
 
 interface StoredListing {
@@ -57,6 +62,16 @@ const DAYS: Array<[string, string]> = [
   ["SA", "Sat"],
   ["SU", "Sun"],
 ];
+
+const EMPTY_LIST_FILTERS: Filters = {
+  query: "",
+  day: null,
+  ageBand: null,
+  freeOnly: false,
+  tags: [],
+  location: null,
+  radiusMiles: 5,
+};
 
 const callWhoami = httpsCallable<unknown, { email: string | null; admin: boolean }>(
   functions,
@@ -190,8 +205,11 @@ function fromDraft(listing: Listing, draft: Draft): Listing {
     ...(draft.website.trim() ? { website: draft.website.trim() } : {}),
   };
 
+  const base = { ...listing };
+  delete base.bookingUrl;
+
   return {
-    ...listing,
+    ...base,
     title: draft.title.trim(),
     description: draft.description,
     schedule,
@@ -201,7 +219,9 @@ function fromDraft(listing: Listing, draft: Draft): Listing {
       isFree: draft.priceFree,
     },
     ages,
-    bookingUrl: draft.bookingUrl.trim() || undefined,
+    ...(draft.bookingUrl.trim()
+      ? { bookingUrl: draft.bookingUrl.trim() }
+      : {}),
     contact: Object.keys(contact).length > 0 ? contact : undefined,
     venue: {
       ...listing.venue,
@@ -220,7 +240,9 @@ function fromDraft(listing: Listing, draft: Draft): Listing {
  *
  * @returns The admin page.
  */
-export default function AdminPage() {
+function AdminPageContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const [isAdmin, setIsAdmin] = useState(false);
   const [records, setRecords] = useState<StoredListing[]>([]);
@@ -228,6 +250,8 @@ export default function AdminPage() {
   const [edits, setEdits] = useState<{ id: string; draft: Draft } | null>(null);
   const [filter, setFilter] = useState<"needs_review" | "all">("all");
   const filterRef = useRef<"needs_review" | "all">("all");
+  const sourceFilter = searchParams.get("sourceId") || null;
+  const [listFilters, setListFilters] = useState<Filters>(EMPTY_LIST_FILTERS);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -237,7 +261,46 @@ export default function AdminPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
-  const selected = records.find((record) => record.id === selectedId) ?? null;
+  const sourceNameById = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const record of records) {
+      if (!names.has(record.sourceId)) {
+        names.set(record.sourceId, record.listing.sourceName || record.sourceId);
+      }
+    }
+    if (sourceFilter && !names.has(sourceFilter)) {
+      names.set(sourceFilter, sourceFilter);
+    }
+    return names;
+  }, [records, sourceFilter]);
+
+  const filteredRecords = useMemo(
+    () =>
+      records.filter((record) => {
+        if (sourceFilter && record.sourceId !== sourceFilter) return false;
+        if (
+          listFilters.day !== null &&
+          !listingMatchesDay(record.listing, listFilters.day)
+        ) {
+          return false;
+        }
+        return matchesFilters(record.listing, listFilters);
+      }),
+    [records, sourceFilter, listFilters],
+  );
+
+  const changeSourceFilter = (next: string | null) => {
+    const params = new URLSearchParams(searchParams.toString());
+    if (next) params.set("sourceId", next);
+    else params.delete("sourceId");
+    const query = params.toString();
+    router.replace(query ? `/admin?${query}` : "/admin", { scroll: false });
+  };
+
+  const selected =
+    filteredRecords.find((record) => record.id === selectedId) ??
+    filteredRecords[0] ??
+    null;
 
   const draft = useMemo<Draft | null>(() => {
     if (!selected) return null;
@@ -481,7 +544,7 @@ export default function AdminPage() {
         onSignOut={() => void signOut(auth)}
       >
         <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-          {records.length} {filter === "needs_review" ? "waiting" : "records"}
+          {filteredRecords.length} {filter === "needs_review" ? "waiting" : "records"}
         </span>
         <div className="flex items-center gap-1 rounded-lg bg-stone-100 p-0.5 text-[11px]">
           <button
@@ -515,19 +578,48 @@ export default function AdminPage() {
               + Add listing
             </Link>
           </div>
-          {records.length === 0 ? (
+          <div className="border-b border-stone-200 px-4 py-3">
+            <label className="block text-[11px] font-semibold tracking-wide text-stone-500 uppercase">
+              Source
+              <select
+                value={sourceFilter ?? ""}
+                onChange={(event) =>
+                  changeSourceFilter(event.target.value || null)
+                }
+                className="mt-1.5 w-full rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-xs font-medium text-stone-700 outline-none focus:border-teal-600"
+              >
+                <option value="">All sources</option>
+                {[...sourceNameById.entries()].map(([id, name]) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <FilterBar
+            filters={listFilters}
+            resultCount={filteredRecords.length}
+            onChange={(patch) =>
+              setListFilters((current) => ({ ...current, ...patch }))
+            }
+            onReset={() => setListFilters(EMPTY_LIST_FILTERS)}
+            showLocation={false}
+            resultSuffix=""
+          />
+          {filteredRecords.length === 0 ? (
             <p className="p-4 text-xs text-stone-500">
               {busy ? "Loading…" : filter === "needs_review" ? "Nothing waiting for review." : "No listings."}
             </p>
           ) : null}
           <ul>
-            {records.map((record) => (
+            {filteredRecords.map((record) => (
               <li key={record.id}>
                 <button
                   type="button"
                   onClick={() => setSelectedId(record.id)}
                   className={`w-full border-b border-stone-100 px-4 py-3 text-left text-sm ${
-                    record.id === selectedId ? "bg-teal-50" : "hover:bg-stone-50"
+                    record.id === selected?.id ? "bg-teal-50" : "hover:bg-stone-50"
                   }`}
                 >
                   <span className="block truncate font-medium text-stone-900">
@@ -672,6 +764,20 @@ export default function AdminPage() {
                 />
               </label>
 
+              <AddressSearchField
+                onSelect={(location) =>
+                  setDraft({
+                    ...draft,
+                    venueName: location.venueName || draft.venueName,
+                    postcode: location.postcode || draft.postcode,
+                    addressLines:
+                      location.addressLines.length > 0
+                        ? location.addressLines.join("\n")
+                        : draft.addressLines,
+                  })
+                }
+              />
+
               <div className="grid grid-cols-2 gap-3">
                 <label className="block text-xs font-medium text-stone-600">
                   Venue
@@ -811,13 +917,14 @@ export default function AdminPage() {
               </fieldset>
 
               <label className="block text-xs font-medium text-stone-600">
-                Booking URL
+                Booking link{" "}
+                <span className="font-normal text-stone-400">(optional)</span>
                 <input
                   value={draft.bookingUrl}
                   onChange={(event) =>
                     setDraft({ ...draft, bookingUrl: event.target.value })
                   }
-                  placeholder="https://…"
+                  placeholder="https://… or e.g. Pay on arrival"
                   className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
                 />
               </label>
@@ -1141,6 +1248,21 @@ export default function AdminPage() {
         </main>
       </div>
     </div>
+  );
+}
+
+/**
+ * Admin listings page, wrapped in Suspense for static export search params.
+ *
+ * @returns The admin page.
+ */
+export default function AdminPage() {
+  return (
+    <Suspense
+      fallback={<p className="p-8 text-sm text-stone-500">Checking sign-in…</p>}
+    >
+      <AdminPageContent />
+    </Suspense>
   );
 }
 

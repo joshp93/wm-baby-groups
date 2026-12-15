@@ -5,7 +5,11 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import type { FeatureCollection, Point } from "geojson";
 import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
 import { useEffect, useRef } from "react";
-import type { ListingFeatureProperties } from "@/lib/geojson";
+import {
+  buildRadiusFeature,
+  type ListingFeatureProperties,
+} from "@/lib/geojson";
+import type { LocationFilter } from "@/lib/types";
 
 const STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
 
@@ -98,10 +102,74 @@ function fitToData(
   );
 }
 
+const EMPTY_FEATURES: FeatureCollection = {
+  type: "FeatureCollection",
+  features: [],
+};
+
 interface MapCanvasProps {
   features: FeatureCollection<Point, ListingFeatureProperties>;
   selectedId: string | null;
+  location: LocationFilter | null;
+  radiusMiles: number;
   onSelect: (id: string | null) => void;
+}
+
+/**
+ * Draws or clears the search radius overlay on the map.
+ *
+ * @param map Map instance whose sources have loaded.
+ * @param location Selected address, or null to clear.
+ * @param radiusMiles Search radius in miles.
+ * @param fit Whether to frame the radius.
+ */
+function applySearchRadius(
+  map: MapLibreMap,
+  location: LocationFilter | null,
+  radiusMiles: number,
+  fit: boolean,
+): void {
+  const radiusSource = map.getSource("search-radius") as
+    | GeoJSONSource
+    | undefined;
+  const centreSource = map.getSource("search-centre") as
+    | GeoJSONSource
+    | undefined;
+  if (!radiusSource || !centreSource) return;
+
+  if (!location) {
+    radiusSource.setData(EMPTY_FEATURES);
+    centreSource.setData(EMPTY_FEATURES);
+    return;
+  }
+
+  const circle = buildRadiusFeature(location, radiusMiles);
+  radiusSource.setData(circle);
+  centreSource.setData({
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        properties: {},
+        geometry: {
+          type: "Point",
+          coordinates: [location.lng, location.lat],
+        },
+      },
+    ],
+  });
+
+  if (!fit) return;
+  const ring = circle.features[0].geometry.coordinates[0];
+  const lngs = ring.map(([lng]) => lng);
+  const lats = ring.map(([, lat]) => lat);
+  map.fitBounds(
+    [
+      [Math.min(...lngs), Math.min(...lats)],
+      [Math.max(...lngs), Math.max(...lats)],
+    ],
+    { padding: 48, maxZoom: 14, duration: 700 },
+  );
 }
 
 /**
@@ -111,14 +179,24 @@ interface MapCanvasProps {
  * @param props Map data, the selected listing id and the selection callback.
  * @returns The map container.
  */
-export function MapCanvas({ features, selectedId, onSelect }: MapCanvasProps) {
+export function MapCanvas({
+  features,
+  selectedId,
+  location,
+  radiusMiles,
+  onSelect,
+}: MapCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const dataRef = useRef(features);
+  const locationRef = useRef(location);
+  const radiusRef = useRef(radiusMiles);
   const onSelectRef = useRef(onSelect);
 
   useEffect(() => {
     dataRef.current = features;
+    locationRef.current = location;
+    radiusRef.current = radiusMiles;
     onSelectRef.current = onSelect;
   });
 
@@ -171,6 +249,45 @@ export function MapCanvas({ features, selectedId, onSelect }: MapCanvasProps) {
         if (!map) return;
 
         fitToData(map, container, dataRef.current);
+
+        map.addSource("search-radius", {
+          type: "geojson",
+          data: EMPTY_FEATURES,
+        });
+        map.addLayer({
+          id: "search-radius-fill",
+          type: "fill",
+          source: "search-radius",
+          paint: {
+            "fill-color": "#0f766e",
+            "fill-opacity": 0.1,
+          },
+        });
+        map.addLayer({
+          id: "search-radius-line",
+          type: "line",
+          source: "search-radius",
+          paint: {
+            "line-color": "#0f766e",
+            "line-width": 2,
+            "line-opacity": 0.7,
+          },
+        });
+        map.addSource("search-centre", {
+          type: "geojson",
+          data: EMPTY_FEATURES,
+        });
+        map.addLayer({
+          id: "search-centre",
+          type: "circle",
+          source: "search-centre",
+          paint: {
+            "circle-radius": 5,
+            "circle-color": "#0f766e",
+            "circle-stroke-color": "#ffffff",
+            "circle-stroke-width": 2,
+          },
+        });
 
         map.addSource("listings", {
           type: "geojson",
@@ -273,6 +390,13 @@ export function MapCanvas({ features, selectedId, onSelect }: MapCanvasProps) {
             if (map) map.getCanvas().style.cursor = "";
           });
         }
+
+        applySearchRadius(
+          map,
+          locationRef.current,
+          radiusRef.current,
+          true,
+        );
       });
 
       resizeObserver = new ResizeObserver(() => {
@@ -304,6 +428,12 @@ export function MapCanvas({ features, selectedId, onSelect }: MapCanvasProps) {
     if (!map || !map.getLayer("listing-selected")) return;
     map.setFilter("listing-selected", ["==", ["get", "id"], selectedId ?? ""]);
   }, [selectedId, features]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    applySearchRadius(map, location, radiusMiles, true);
+  }, [location, radiusMiles]);
 
   useEffect(() => {
     const map = mapRef.current;

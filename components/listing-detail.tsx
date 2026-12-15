@@ -2,6 +2,7 @@
 
 import { describeSchedule } from "@/lib/schedule";
 import { formatTimeRange, formatVerified } from "@/lib/listings";
+import { isWebUrl } from "@/lib/links";
 import type { Listing, Occurrence } from "@/lib/types";
 
 interface ListingDetailProps {
@@ -9,6 +10,7 @@ interface ListingDetailProps {
   sessions: Occurrence[];
   today: Date;
   onClose: () => void;
+  className?: string;
 }
 
 const SESSION_DATE_FORMAT = new Intl.DateTimeFormat("en-GB", {
@@ -30,6 +32,7 @@ export function ListingDetail({
   sessions,
   today,
   onClose,
+  className = "max-h-full",
 }: ListingDetailProps) {
   const { venue, contact } = listing;
   const address = [...venue.addressLines, venue.postcode].join(", ");
@@ -40,7 +43,9 @@ export function ListingDetail({
   const canDirect = venue.addressLines.length > 0;
 
   return (
-    <article className="flex max-h-full flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-[0_18px_50px_-12px_rgba(28,25,23,0.35)]">
+    <article
+      className={`flex flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-[0_18px_50px_-12px_rgba(28,25,23,0.35)] ${className}`}
+    >
       <div className="flex items-start gap-3 border-b border-stone-100 p-4">
         <div className="min-w-0 flex-1">
           <h2 className="text-base leading-snug font-semibold text-stone-900">
@@ -203,7 +208,7 @@ export function ListingDetail({
       </div>
 
       <div className="flex gap-2 border-t border-stone-100 p-4">
-        {listing.bookingUrl ? (
+        {listing.bookingUrl && isWebUrl(listing.bookingUrl) ? (
           <a
             href={listing.bookingUrl}
             target="_blank"
@@ -212,6 +217,10 @@ export function ListingDetail({
           >
             Book a place
           </a>
+        ) : listing.bookingUrl ? (
+          <span className="flex-1 rounded-xl bg-teal-50 px-4 py-2.5 text-center text-sm font-semibold text-teal-900">
+            {listing.bookingUrl}
+          </span>
         ) : (
           <span className="flex-1 rounded-xl bg-stone-100 px-4 py-2.5 text-center text-sm font-medium text-stone-500">
             No booking link — drop in
