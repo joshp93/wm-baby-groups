@@ -1,8 +1,5 @@
 import type { LocationFilter } from "./types";
 
-/** West Midlands bounding box used to bias address suggestions. */
-const PHOTON_BBOX = "-2.5,52.2,-1.3,52.8";
-
 /** Partial/full UK postcode or outcode, with or without spaces. */
 const POSTCODE_LOOKING = /^[A-Z]{1,2}\d[A-Z\d]?\s*\d?[A-Z]{0,2}$/i;
 
@@ -28,112 +25,29 @@ export interface ResolvedLocation extends LocationFilter {
   postcode: string;
 }
 
-interface PhotonFeature {
-  properties?: {
-    name?: string;
-    housenumber?: string;
-    street?: string;
-    district?: string;
-    city?: string;
-    county?: string;
-    postcode?: string;
-    osm_type?: string;
-    osm_id?: number;
-    osm_value?: string;
-  };
-  geometry?: { coordinates?: [number, number] };
-}
-
 /**
- * Builds a single readable address label from Photon properties.
+ * Asks the backend proxy for address suggestions.
  *
- * @param properties Photon feature properties.
- * @returns Comma-separated label.
- */
-function photonLabel(properties: NonNullable<PhotonFeature["properties"]>): string {
-  const street =
-    properties.housenumber && properties.street
-      ? `${properties.housenumber} ${properties.street}`
-      : properties.street;
-  const parts: string[] = [];
-
-  for (const value of [
-    properties.name,
-    street,
-    properties.district,
-    properties.city,
-    properties.county,
-    properties.postcode,
-  ]) {
-    const cleaned = value?.trim();
-    if (!cleaned) continue;
-    if (parts.some((part) => part.toLowerCase() === cleaned.toLowerCase())) {
-      continue;
-    }
-    if (
-      properties.name &&
-      street &&
-      cleaned === street &&
-      properties.name.toLowerCase().includes(street.toLowerCase())
-    ) {
-      continue;
-    }
-    parts.push(cleaned);
-  }
-
-  return parts.join(", ");
-}
-
-/**
- * Extracts editable venue/address/postcode fields from Photon properties.
+ * Photon and Nominatim are fetched server-side to avoid browser CORS blocks.
  *
- * @param properties Photon feature properties.
- * @returns Fields for pre-filling the address form.
+ * @param query User input.
+ * @returns Suggestions from the geocoding function.
  */
-function photonFields(properties: NonNullable<PhotonFeature["properties"]>): {
-  venueName: string;
-  addressLines: string[];
-  postcode: string;
-} {
-  const street =
-    properties.housenumber && properties.street
-      ? `${properties.housenumber} ${properties.street}`
-      : properties.street;
-  const postcode =
-    properties.postcode?.trim() ||
-    (properties.osm_value === "postcode" ? properties.name?.trim() ?? "" : "");
-  const place = [properties.district, properties.city, properties.county]
-    .map((value) => value?.trim())
-    .filter((value): value is string => Boolean(value));
-  const addressLines: string[] = [];
-
-  for (const value of [street?.trim(), ...place]) {
-    if (!value) continue;
-    if (addressLines.some((line) => line.toLowerCase() === value.toLowerCase())) {
-      continue;
-    }
-    if (
-      properties.name &&
-      value.toLowerCase() === properties.name.trim().toLowerCase()
-    ) {
-      continue;
-    }
-    addressLines.push(value);
-  }
-
-  const rawName = properties.name?.trim() ?? "";
-  const nameIsPlace = [properties.district, properties.city, properties.county]
-    .filter(Boolean)
-    .some((value) => value?.trim().toLowerCase() === rawName.toLowerCase());
-  const venueName =
-    rawName &&
-    properties.osm_value !== "postcode" &&
-    !nameIsPlace &&
-    rawName.toLowerCase() !== (street ?? "").trim().toLowerCase()
-      ? rawName
-      : "";
-
-  return { venueName, addressLines, postcode };
+async function callSuggestAddresses(
+  query: string,
+): Promise<LocationSuggestion[]> {
+  const [{ httpsCallable }, { functions }] = await Promise.all([
+    import("firebase/functions"),
+    import("@/app/admin/firebase"),
+  ]);
+  const callable = httpsCallable<
+    { query: string },
+    { suggestions?: LocationSuggestion[] }
+  >(functions, "geocodeAddress");
+  const result = await callable({ query });
+  return Array.isArray(result.data?.suggestions)
+    ? result.data.suggestions
+    : [];
 }
 
 /**
@@ -189,8 +103,9 @@ async function resolvePostcode(
 /**
  * Suggests matching addresses and postcodes as the user types.
  *
- * Postcode-shaped input uses postcodes.io autocomplete; everything else uses
- * Photon's OpenStreetMap search biased to the West Midlands.
+ * Postcode-shaped input uses postcodes.io autocomplete; everything else goes
+ * through the same-origin-free geocode callable, which uses Photon with a
+ * Nominatim fallback server-side.
  *
  * @param query Raw input text.
  * @param signal Optional abort signal.
@@ -253,36 +168,17 @@ export async function suggestLocations(
     });
   }
 
-  const response = await fetch(
-    `https://photon.komoot.io/api/?q=${encodeURIComponent(trimmed)}&limit=8&lang=en&lat=52.48&lon=-1.9&bbox=${PHOTON_BBOX}`,
-    { signal },
-  );
-
-  if (response.ok) {
-    const payload = (await response.json()) as {
-      features?: PhotonFeature[];
-    };
-
-    for (const feature of payload.features ?? []) {
-      const coordinates = feature.geometry?.coordinates;
-      const properties = feature.properties;
-      if (!coordinates || !properties) continue;
-      const [lng, lat] = coordinates;
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-      const label = photonLabel(properties);
-      if (!label) continue;
-      const id = `${properties.osm_type ?? "p"}-${properties.osm_id ?? label}-${label}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      suggestions.push({
-        id,
-        label,
-        lat,
-        lng,
-        ...photonFields(properties),
-      });
+  try {
+    const remote = await callSuggestAddresses(trimmed);
+    if (signal?.aborted) return [];
+    for (const suggestion of remote) {
+      if (seen.has(suggestion.id)) continue;
+      seen.add(suggestion.id);
+      suggestions.push(suggestion);
       if (suggestions.length >= 8) break;
     }
+  } catch {
+    // Leave the suggestions we already have; the form still accepts manual entry.
   }
 
   return suggestions;

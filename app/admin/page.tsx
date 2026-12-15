@@ -32,7 +32,13 @@ interface StoredListing {
   updatedAt: string;
 }
 
+interface SourceOption {
+  id: string;
+  name: string;
+}
+
 interface Draft {
+  sourceId: string;
   title: string;
   description: string;
   venueName: string;
@@ -82,9 +88,13 @@ const callQueue = httpsCallable<{ status: string; limit: number }, { records: St
   "queue",
 );
 const callSave = httpsCallable<
-  { id: string; listing: Listing },
+  { id: string; listing: Listing; sourceId?: string },
   { changedFields: string[] }
 >(functions, "save");
+const callListSources = httpsCallable<
+  unknown,
+  { sources: Array<{ id: string; name: string }> }
+>(functions, "listSources");
 const callReview = httpsCallable<{ id: string; decision: "approve" | "reject" | "reopen" }>(
   functions,
   "review",
@@ -97,7 +107,7 @@ const callRemove = httpsCallable<{ id: string }, { deleted: string }>(functions,
  * @param listing Stored listing.
  * @returns Form draft.
  */
-function toDraft(listing: Listing): Draft {
+function toDraft(listing: Listing, sourceId = ""): Draft {
   const rule = listing.schedule?.rrule;
   const monthly = Boolean(rule && /FREQ=MONTHLY/i.test(rule));
   const days =
@@ -125,6 +135,7 @@ function toDraft(listing: Listing): Draft {
   }
 
   return {
+    sourceId,
     title: listing.title,
     description: listing.description,
     venueName: listing.venue.name,
@@ -246,6 +257,7 @@ function AdminPageContent() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const [isAdmin, setIsAdmin] = useState(false);
   const [records, setRecords] = useState<StoredListing[]>([]);
+  const [sources, setSources] = useState<SourceOption[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [edits, setEdits] = useState<{ id: string; draft: Draft } | null>(null);
   const [filter, setFilter] = useState<"needs_review" | "all">("all");
@@ -304,8 +316,27 @@ function AdminPageContent() {
 
   const draft = useMemo<Draft | null>(() => {
     if (!selected) return null;
-    return edits?.id === selected.id ? edits.draft : toDraft(selected.listing);
+    return edits?.id === selected.id
+      ? edits.draft
+      : toDraft(selected.listing, selected.sourceId);
   }, [selected, edits]);
+
+  const sourceChoices = useMemo(() => {
+    const options = [...sources];
+    if (!options.some((source) => source.id === "manual")) {
+      options.push({ id: "manual", name: "Manual entry" });
+    }
+    if (
+      selected &&
+      !options.some((source) => source.id === selected.sourceId)
+    ) {
+      options.push({
+        id: selected.sourceId,
+        name: selected.listing.sourceName || selected.sourceId,
+      });
+    }
+    return options.sort((a, b) => a.name.localeCompare(b.name));
+  }, [sources, selected]);
 
   const setDraft = (next: Draft) => {
     if (selected) setEdits({ id: selected.id, draft: next });
@@ -315,12 +346,22 @@ function AdminPageContent() {
     setBusy(true);
     setError(null);
     try {
-      const result = await callQueue({ status: filterRef.current, limit: 500 });
-      setRecords(result.data.records);
+      const [queueResult, sourcesResult] = await Promise.all([
+        callQueue({ status: filterRef.current, limit: 500 }),
+        callListSources(),
+      ]);
+      setRecords(queueResult.data.records);
+      setSources(
+        sourcesResult.data.sources.map((source) => ({
+          id: source.id,
+          name: source.name,
+        })),
+      );
       setSelectedId((current) =>
-        current && result.data.records.some((record) => record.id === current)
+        current &&
+        queueResult.data.records.some((record) => record.id === current)
           ? current
-          : result.data.records[0]?.id ?? null,
+          : queueResult.data.records[0]?.id ?? null,
       );
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "could not load queue");
@@ -402,7 +443,13 @@ function AdminPageContent() {
     }
 
     try {
-      const result = await callSave({ id: selected.id, listing: parsed.data });
+      const result = await callSave({
+        id: selected.id,
+        listing: parsed.data,
+        ...(draft.sourceId && draft.sourceId !== selected.sourceId
+          ? { sourceId: draft.sourceId }
+          : {}),
+      });
       setNotice(
         result.data.changedFields.length === 0
           ? "no changes"
@@ -762,6 +809,26 @@ function AdminPageContent() {
                   onChange={(event) => setDraft({ ...draft, title: event.target.value })}
                   className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"
                 />
+              </label>
+
+              <label className="block text-xs font-medium text-stone-600">
+                Source
+                <select
+                  value={draft.sourceId}
+                  onChange={(event) =>
+                    setDraft({ ...draft, sourceId: event.target.value })
+                  }
+                  className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-sm"
+                >
+                  {sourceChoices.map((source) => (
+                    <option key={source.id} value={source.id}>
+                      {source.name}
+                    </option>
+                  ))}
+                </select>
+                <span className="mt-1 block text-[11px] font-normal text-stone-400">
+                  Changing the source updates the listing&apos;s source link and name.
+                </span>
               </label>
 
               <AddressSearchField

@@ -5,6 +5,7 @@ import { setGlobalOptions } from "firebase-functions/v2";
 import { HttpsError, onCall, type CallableRequest } from "firebase-functions/v2/https";
 import { z } from "zod";
 import { isAdminEmail } from "./admins";
+import { suggestAddresses } from "./geocode";
 import { listingIdFor } from "./identity";
 import { decidePublication, boroughFromDistrict } from "./publication";
 import { diffEditable, mergeOverrides } from "./records";
@@ -85,6 +86,19 @@ async function audit(
 }
 
 /**
+ * Proxies address autocomplete so browser CORS restrictions do not break it.
+ */
+export const geocodeAddress = onCall(
+  { timeoutSeconds: 15 },
+  async (request) => {
+    const { query } = z
+      .object({ query: z.string().trim().min(2).max(120) })
+      .parse(request.data ?? {});
+    return { suggestions: await suggestAddresses(query) };
+  },
+);
+
+/**
  * Tells the admin UI whether the signed-in user has access.
  */
 export const whoami = onCall(async (request) => {
@@ -135,6 +149,7 @@ export const save = onCall(async (request) => {
     .object({
       id: z.string().min(1),
       listing: z.unknown(),
+      sourceId: z.string().min(1).optional(),
       note: z.string().max(500).optional(),
     })
     .parse(request.data ?? {});
@@ -152,25 +167,69 @@ export const save = onCall(async (request) => {
     throw new HttpsError("invalid-argument", detail);
   }
 
-  const fields = diffEditable(record.listing, parsed.data);
-  if (fields.length === 0) return { record, changedFields: [] };
+  let nextListing = parsed.data;
+  const sourceChanged = Boolean(
+    input.sourceId && input.sourceId !== record.sourceId,
+  );
+
+  if (sourceChanged && input.sourceId) {
+    if (input.sourceId === "manual") {
+      nextListing = { ...nextListing, sourceName: "Manual entry" };
+    } else {
+      const sourceSnapshot = await db.doc(`sources/${input.sourceId}`).get();
+      if (!sourceSnapshot.exists) {
+        throw new HttpsError(
+          "invalid-argument",
+          `unknown source: ${input.sourceId}`,
+        );
+      }
+      const source = sourceSnapshot.data() as { name?: string; url?: string };
+      const sourceName = source.name?.trim();
+      const sourceUrl = source.url?.trim();
+      nextListing = {
+        ...nextListing,
+        ...(sourceName ? { sourceName } : {}),
+        ...(sourceUrl ? { sourceUrl } : {}),
+      };
+    }
+  }
+
+  const fields = diffEditable(record.listing, nextListing);
+  const changedFields = [
+    ...fields,
+    ...(sourceChanged ? ["sourceId"] : []),
+  ];
+  if (changedFields.length === 0) return { record, changedFields: [] };
 
   const next: StoredListing = {
     ...record,
+    ...(sourceChanged && input.sourceId
+      ? { sourceId: input.sourceId, missCount: 0 }
+      : {}),
     listing: {
-      ...parsed.data,
+      ...nextListing,
       id: record.id,
       status: record.listing.status,
       flagged: record.listing.flagged,
     },
-    overrides: mergeOverrides(record.overrides, parsed.data, fields),
+    overrides: mergeOverrides(record.overrides, nextListing, fields),
     updatedAt: new Date().toISOString(),
   };
 
   await reference.set(next);
   await audit(actor, "save", record.id, record.listing, next.listing, input.note);
+  if (sourceChanged) {
+    await audit(
+      actor,
+      "source.change",
+      record.id,
+      record.sourceId,
+      next.sourceId,
+      input.note,
+    );
+  }
 
-  return { record: next, changedFields: fields };
+  return { record: next, changedFields };
 });
 
 /**
@@ -514,7 +573,8 @@ const CreateListingSchema = z.object({
     })
     .optional(),
   bookingUrl: z.string().trim().min(1).max(300).optional(),
-  sourceUrl: z.string().url(),
+  sourceId: z.string().min(1).max(80).default("manual"),
+  sourceUrl: z.string().url().optional(),
   sourceName: z.string().min(1).max(120).default("Manual entry"),
 });
 
@@ -578,6 +638,27 @@ export const createListing = onCall(async (request) => {
     throw new HttpsError(
       "invalid-argument",
       `unknown tag(s): ${unknownTags.join(", ")}`,
+    );
+  }
+
+  const sourceId = input.sourceId;
+  let sourceName = "Manual entry";
+  let sourceUrl = input.sourceUrl;
+
+  if (sourceId !== "manual") {
+    const sourceSnapshot = await db.doc(`sources/${sourceId}`).get();
+    if (!sourceSnapshot.exists) {
+      throw new HttpsError("invalid-argument", `unknown source: ${sourceId}`);
+    }
+    const source = sourceSnapshot.data() as { name?: string; url?: string };
+    sourceName = source.name?.trim() || sourceId;
+    sourceUrl = source.url?.trim();
+  }
+
+  if (!sourceUrl) {
+    throw new HttpsError(
+      "invalid-argument",
+      "source link is required for manual entry",
     );
   }
 
@@ -677,8 +758,8 @@ export const createListing = onCall(async (request) => {
     },
     price: input.price,
     ...(input.bookingUrl ? { bookingUrl: input.bookingUrl } : {}),
-    sourceUrl: input.sourceUrl,
-    sourceName: input.sourceName,
+    sourceUrl,
+    sourceName,
     ...(input.contact ? { contact: input.contact } : {}),
     tags: input.tags,
     ages: input.ages,
@@ -705,7 +786,7 @@ export const createListing = onCall(async (request) => {
 
   const record = {
     id,
-    sourceId: "manual",
+    sourceId,
     listing: listing.data,
     firstSeenAt: now,
     lastSeenAt: now,

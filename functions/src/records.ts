@@ -9,6 +9,7 @@ export const EDITABLE_FIELDS = [
   "ages",
   "tags",
   "price",
+  "bookingUrl",
   "contact",
 ] as const;
 

@@ -27,6 +27,11 @@ interface Submission {
   createdAt?: string;
 }
 
+interface SourceOption {
+  id: string;
+  name: string;
+}
+
 interface Form {
   submissionId?: string;
   title: string;
@@ -34,6 +39,7 @@ interface Form {
   venueName: string;
   addressLines: string;
   postcode: string;
+  sourceId: string;
   mode: "recurring" | "oneoff" | "monthly" | "none";
   days: string[];
   date: string;
@@ -53,7 +59,6 @@ interface Form {
   email: string;
   bookingUrl: string;
   sourceUrl: string;
-  sourceName: string;
 }
 
 const EMPTY: Form = {
@@ -62,6 +67,7 @@ const EMPTY: Form = {
   venueName: "",
   addressLines: "",
   postcode: "",
+  sourceId: "manual",
   mode: "recurring",
   days: [],
   date: "",
@@ -81,7 +87,6 @@ const EMPTY: Form = {
   email: "",
   bookingUrl: "",
   sourceUrl: "",
-  sourceName: "Manual entry",
 };
 
 const DAY_LABELS: Record<string, string> = {
@@ -106,6 +111,10 @@ const callSubmissions = httpsCallable<unknown, { submissions: Submission[] }>(
   functions,
   "listSubmissions",
 );
+const callListSources = httpsCallable<
+  unknown,
+  { sources: Array<{ id: string; name: string }> }
+>(functions, "listSources");
 const callDismiss = httpsCallable<unknown, { dismissed: string }>(
   functions,
   "dismissSubmission",
@@ -121,6 +130,7 @@ export default function NewListingPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [form, setForm] = useState<Form>(EMPTY);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
+  const [sources, setSources] = useState<SourceOption[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -132,8 +142,17 @@ export default function NewListingPage() {
 
   const refresh = useCallback(async () => {
     try {
-      const result = await callSubmissions();
-      setSubmissions(result.data.submissions);
+      const [submissionsResult, sourcesResult] = await Promise.all([
+        callSubmissions(),
+        callListSources(),
+      ]);
+      setSubmissions(submissionsResult.data.submissions);
+      setSources(
+        sourcesResult.data.sources.map((source) => ({
+          id: source.id,
+          name: source.name,
+        })),
+      );
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "could not load suggestions");
     }
@@ -258,8 +277,10 @@ export default function NewListingPage() {
         ...(form.bookingUrl.trim()
           ? { bookingUrl: form.bookingUrl.trim() }
           : {}),
-        sourceUrl: form.sourceUrl,
-        sourceName: form.sourceName,
+        sourceId: form.sourceId,
+        ...(form.sourceId === "manual" && form.sourceUrl.trim()
+          ? { sourceUrl: form.sourceUrl.trim() }
+          : {}),
       });
 
       setNotice(
@@ -489,14 +510,27 @@ export default function NewListingPage() {
               Booking link <span className="font-normal text-stone-400">(optional)</span>
               <input value={form.bookingUrl} onChange={(event) => set("bookingUrl", event.target.value)} placeholder="https://… or e.g. Pay on arrival" className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm" />
             </label>
-            <label className="block text-xs font-medium text-stone-600">
-              Source link
-              <input type="url" value={form.sourceUrl} onChange={(event) => set("sourceUrl", event.target.value)} className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm" required />
-            </label>
             <label className="block text-xs font-medium text-stone-600 sm:col-span-2">
-              Source name
-              <input value={form.sourceName} onChange={(event) => set("sourceName", event.target.value)} className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm" />
+              Source
+              <select
+                value={form.sourceId}
+                onChange={(event) => set("sourceId", event.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-sm"
+              >
+                <option value="manual">Manual entry</option>
+                {sources.map((source) => (
+                  <option key={source.id} value={source.id}>
+                    {source.name}
+                  </option>
+                ))}
+              </select>
             </label>
+            {form.sourceId === "manual" ? (
+              <label className="block text-xs font-medium text-stone-600 sm:col-span-2">
+                Source link
+                <input type="url" value={form.sourceUrl} onChange={(event) => set("sourceUrl", event.target.value)} className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm" required />
+              </label>
+            ) : null}
           </div>
 
           <fieldset>
