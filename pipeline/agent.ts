@@ -42,6 +42,7 @@ const AgentRecordSchema = z.object({
     .object({ label: z.string().min(1), isFree: z.boolean() })
     .nullable()
     .default(null),
+  bookingUrl: z.string().nullable().optional(),
   contact: z
     .object({
       phone: z.string().nullable().optional(),
@@ -268,9 +269,11 @@ export function parseAgentRecords(content: string): ExtractedRecord[] {
     const firstSlot = schedule?.slotsByDay
       ? Object.values(schedule.slotsByDay)[0]?.[0]
       : schedule?.slots?.[0];
+    const bookingUrl = record.bookingUrl?.trim() || undefined;
 
     return {
       ...record,
+      ...(bookingUrl ? { bookingUrl } : { bookingUrl: undefined }),
       schedule: schedule
         ? schedule.date && firstSlot
           ? {

@@ -15,6 +15,7 @@ export const RECORD_CONTRACT = `Return JSON exactly of this shape, with every fi
     "schedule": {"days": ["MO"], "slots": [{"start": "10:00", "end": "11:00"}]},    "termTimeOnly": false,
     "ages": {"minMonths": 0, "maxMonths": 12},
     "price": {"label": "£3 per child", "isFree": false},
+    "bookingUrl": "https://example.org/book or null",
     "contact": {"phone": "+44...", "email": "..."},
     "confidence": 0.9,
     "needsReview": false,
@@ -65,6 +66,16 @@ Rules for the shape:
   years"), record the range capped at 48 months (never above 48), put the
   printed wording in "evidence", and do not set needsReview just because the
   printed upper bound was higher.
+- "bookingUrl" is the booking/ticket URL linked from a session's title or card
+  (for example an Eventbrite link under the title). Use the URL shown in the
+  page links; never invent one. Set it to null when no booking link is printed,
+  and do not use the page's own site URL here.
+- Try to get a session's details from the source page first. If its price, age
+  range, dates or other printed details are missing, you may open that
+  session's booking link from the page links to read them. Never complete a
+  booking or purchase: do not enter personal details or press Book, Buy, Get
+  tickets, Pay, Checkout, Register, Reserve, Continue, Confirm or Complete.
+  Return the details you can read if a control could start a booking.
 - "price" is null when nothing about cost is printed. Cost is often in prose,
   not a field: "free sessions", "£3 per child", "donations welcome". Quote the
   source's own wording in "label" and set "isFree" only when the source says it

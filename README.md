@@ -1,29 +1,31 @@
-# West Midlands Baby Groups — spike
+# West Midlands Baby Groups
 
-A map of baby and toddler sessions across the seven West Midlands boroughs.
+A map of baby and toddler sessions across the seven West Midlands boroughs,
+live at <https://wm-baby-groups.web.app>.
 
-**This is a spike, not the finished product.** It proves the map, the layout, the
-filtering and the export formats against real listings from one Birmingham
-source. There is no Firestore and no admin portal yet — see "Not in this spike".
+Production runs on Firebase Hosting (static Next.js export), Firestore as the
+system of record, callable Cloud Functions for the admin portal and public
+submissions, and a nightly Cloud Run Jobs pipeline driven by a Playwright
+browser agent. The public site fetches a published JSON snapshot from
+`gs://wm-baby-groups-data` at runtime, so publishing listings does not require
+a site rebuild.
 
 Two datasets, deliberately separate:
 
-- **`data/listings.json`** — the published snapshot, written by `npm run
-  snapshot`. Gitignored, because it can contain organiser phone numbers and
-  email addresses.
+- **Published snapshot** — `listings.json` and `listings.kml` in
+  `gs://wm-baby-groups-data`, written by `pipeline/publish.ts --upload`.
+  `data/listings.json` is the same snapshot written locally; it is gitignored
+  because it can contain organiser phone numbers and email addresses.
 - **`data/demo-listings.json`** — a committed fixture of 36 fictional records,
-  used when no snapshot exists. Venues are real places with approximate
+  used when no local snapshot exists. Venues are real places with approximate
   coordinates; sessions, prices and phone numbers are invented, and every
   booking link points at `example.org`.
-
-The site renders the snapshot when present, otherwise the fixture, so a fresh
-clone builds without running the pipeline.
 
 If you are a coding agent, read `AGENTS.md` instead — it covers conventions and
 the traps in this codebase.
 
-The build plan for everything after this spike is in `docs/PLAN.md`, and the
-source research behind it is in `docs/RECON.md`.
+The build plan is in `docs/PLAN.md`, and the source research behind it is in
+`docs/RECON.md`.
 
 ## Run it
 
@@ -60,28 +62,47 @@ static snapshot, and only the Admin SDK writes.
 
 ## Admin
 
-The review queue is at <https://wm-baby-groups.web.app/admin>. It is a static
-page (excluded in `robots.txt`) that talks to callable Cloud Functions in
+The admin portal is at <https://wm-baby-groups.web.app/admin>. It is a static
+client app (excluded in `robots.txt`) that talks to callable Cloud Functions in
 `europe-west2`; nothing is server-rendered.
 
-- **Sign-in**: Firebase Auth, email/password. Google sign-in needs an OAuth
-  client, which is a console toggle; email/password was enabled through the
-  Identity Platform API instead.
+- **Sign-in**: Firebase Auth, email/password. Google sign-in still needs an
+  OAuth client in the console.
 - **Access**: `config/admins` holds `{ emails: [...] }`. Anyone else gets
   `permission-denied`, whatever their account.
 - **Writes**: the admin never touches Firestore directly. Rules deny everything;
   the functions use the Admin SDK and validate every edit against the shared
   schema.
 - **Functions**: `whoami`, `queue`, `save`, `review` (approve / reject / reopen),
-  `remove`.
-- **Every field is visible and editable.** The detail pane shows the record's
-  bookkeeping (status, source, id, first/last seen, miss count, review state,
-  location precision) alongside editable title, description, venue, address,
-  sessions, tags, price, ages, contact and booking link. Tags can be added from
-  the vocabulary or typed in by hand, and removed the same way.
+  `remove`, `listSources`, `saveSource`, `removeSource`, `recentRuns`,
+  `triggerRun`, `createListing`, `submitListing`, `listSubmissions`,
+  `dismissSubmission`, `geocodeAddress`.
+- **Listings (`/admin`)**: every listing by default with a "Needs review"
+  filter, stored review reasons, the shared map filters (free text, day, age,
+  free only, activity tags) and a source filter (also deep-linked via
+  `?sourceId=…`). The detail pane exposes all editable fields, including a
+  source selector (existing sources or Manual entry), address/postcode search
+  that auto-fills venue/address/postcode, optional free-text booking links and
+  sessions/tags. Tags can be added from the vocabulary or typed/removed.
+- **Sources (`/admin/sources`)**: add/edit/enable/remove sources; source
+  descriptions become the browser agent's instructions. Run all sources or one
+  source manually; recent runs show duration, token/cost estimates, a link to
+  the source's cloud logs, and Published counts linking to that source's
+  filtered listings.
+- **New record (`/admin/new`)**: manual creation with the same address search,
+  source dropdown and publication gate as ingest, plus the public-submission
+  inbox for converting suggestions.
 - **Edits become overrides**, so the next ingest cannot undo a reviewer's fix.
+  Changing a listing's source updates its `sourceId`, `sourceName` and
+  `sourceUrl` and writes a `source.change` audit entry.
 - **Every mutation writes an `auditLog` entry** with the actor, the before and
   after values.
+
+`config/admins` and the public `/submit` form use the same callable backend;
+the public form collects title, description, dates/times, venue/address/
+postcode (with address autocomplete), web link and tags, with a honeypot and
+per-IP rate limit (five/hour). Submissions wait in `submissions` with
+`status: "pending"` until reviewed.
 
 `functions/src/schema.ts` is generated from `lib/schema.ts` at build time, so
 there is still one definition of a record.
@@ -105,25 +126,23 @@ That is not optional — see "MapLibre worker" below.
 
 ## Pipeline
 
-The ingest pipeline is real code now, not a plan. It runs one source through
-fetch → extract → geocode → publication gate → store, and reports what changed.
+The ingest pipeline runs one source through fetch → extract → geocode →
+publication gate → store, and reports what changed.
 
 ```bash
-npx tsx pipeline/run.ts --source=birmingham-forward-steps
+npx tsx pipeline/run.ts --source=birmingham-forward-steps --store=firestore --project=wm-baby-groups
 npx tsx pipeline/run.ts --source=birmingham-forward-steps --fresh   # ignore cache
-npx tsx pipeline/run.ts --list                                      # registered sources
-npx tsx pipeline/run.ts --source=sandwell-family-hubs --pages=3     # image sources
-npm run snapshot                                                    # publish to the site
+npx tsx pipeline/sources-cli.ts --list                             # registered sources
+npm run snapshot                                                    # write local snapshot
+npm run publish:data                                                # write + upload snapshot
 ```
 
 `--limit=N` caps how many records are written; `--pages=N` caps how many service
 pages an image source visits before calling the model.
 
-Output lands in `data/generated/<sourceId>.json` (gitignored) plus a
-`.report.json` with counts and per-reason tallies. `npm run snapshot` merges
-every generated source, dedupes by id and writes `data/listings.json`, which the
-site reads **at build time** — so a rebuild is needed after publishing, unless
-you are running `npm run dev`.
+Reports are written to `data/generated/<sourceId>.report.json` with counts and
+per-reason tallies. In production the Firestore store is canonical; `npm run
+publish:data` writes the validated snapshot and KML to the data bucket.
 
 Records are tagged during ingest, from the approved vocabulary in `lib/tags.ts`
 plus the source's own category label. The list shows one row per listing with
@@ -163,32 +182,28 @@ FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npx tsx pipeline/run.ts \
 npm run snapshot        # publish from whichever store
 ```
 
-A second run over unchanged data reports `+0 ~0 -0 135 unchanged`. That is the
+A second run over unchanged data reports `+0 ~0 -0 … unchanged`. That is the
 property that makes scheduled runs safe.
 
 `firebase-tools` is pinned to 13.x because 15 requires JDK 21; bump it once the
 local JDK is upgraded.
 
-Current state against the Birmingham source:
+Current production state (22 Dec 2026):
 
 | | |
 | --- | --- |
-| Extracted | 139 rows |
-| Published automatically | 114 (3 flagged: postcode only, no age range) |
-| Needs review | 21 (mostly rows listing several time ranges) |
-| Skipped | 1 (postcode `B32 2EJ` does not exist any more) |
+| Enabled sources | 27 (24 browser-agent, 3 specialised) |
+| Published listings | 212 |
+| Boroughs represented | Birmingham 165, Sandwell 43, Walsall 3, Solihull 1 |
+| Needs review | 26 |
+| Missing boroughs | Coventry, Dudley, Wolverhampton |
 
-`docs/PLAN.md` explains the split: code owns fetching, identity, geocoding and
-publication; the agent owns interpreting a cell or a flyer. Birmingham runs on
-the deterministic reference extractor, which doubles as the agent's baseline.
-Sandwell needs a vision model, so its brief exists but its extractor does not.
-
-Agent extraction is wired but unconfigured:
-
-```bash
-WM_AGENT_API_KEY=... WM_AGENT_MODEL=... npx tsx pipeline/run.ts \
-  --source=birmingham-forward-steps --extractor=agent
-```
+`docs/PLAN.md` explains the split: code owns fetching, identity, geocoding,
+publication and the safety guards; the agent owns interpreting pages, posters
+and booking links. The browser agent is the default extractor for new sources,
+configured via `WM_AGENT_BASE_URL` / `WM_AGENT_MODEL` / `WM_AGENT_API_KEY`
+(production currently uses DeepSeek `deepseek-flash` at
+`https://api.deepseek.com/v1`), with per-run token cost estimates.
 
 ## Verification
 
@@ -229,12 +244,13 @@ gcloud scheduler jobs run wm-baby-groups-nightly --location=europe-west2
 gcloud run jobs executions list --job=wm-baby-groups-pipeline --region=europe-west2 --limit=3
 ```
 
-`pipeline/run.ts` exits non-zero when the published count falls by more than 20%
-against the previous run, so a broken extractor fails the job instead of quietly
-emptying the map. A section that lists no sessions at all is exempt, because
-that is a normal gap between programmes. **Alerting is not wired yet**: attach a
-Cloud Monitoring alert policy to failed executions of
-`wm-baby-groups-pipeline` to be notified.
+Per-source published counts dropping by more than 20% against that source's
+previous run are reported as anomalies. Deterministic failures (robots block,
+invalid model output, anomalies, 4xx) are reported as `failed, not retried`;
+transient failures (timeouts, 429/5xx, unhandled errors) fail the execution so
+Cloud Run retries it up to `max-retries=1`. **Alerting is not wired yet** — this
+is the remaining part of M8: Cloud Monitoring alerts for failed executions and
+failed/zero-output source runs.
 
 Sources live in the `sources` collection, not in code. Admins add, edit, disable
 and remove them at `/admin/sources`; each one is a web link plus a description
@@ -253,26 +269,35 @@ everything enabled in the database. The admin page also has "Run all sources"
 and a per-source "Run", which start the Cloud Run job on demand.
 
 New sources are read by the **browser agent** (`pipeline/agent-browser.ts`): the
-model opens the link, lists clickable items, clicks into details (one call or a
-batch, returning only the text each click revealed) and returns the usual record
-contract. It is confined to the source's origin, obeys robots.txt, reads up to
-24,000 characters of page text and stops after 24 steps. Sources that predate it
-keep their specialised extractors (`birmingham-forward-steps`, `agent` for
-flyers, `newbeginnings-community`).
+model opens the link, lists clickable items (rows, cards, buttons, radio labels,
+submit controls), can click in batches (returning only the text each click
+revealed), scrolls lazy content, hides `opacity: 0` overlays, views poster
+images via `view_image`, and reads a list of page links including external
+booking pages. It is confined to the source origin for normal navigation, obeys
+`robots.txt`, reads up to 24,000 characters of page text (64,000 char tool
+result cap) and stops after 24 steps. External booking links listed in the
+snapshot may be opened for missing details only under strict guards: per-origin
+robots checks, checkout/payment/login path blocking, max four external opens,
+and read-only external pages except expandable details or robots-checked
+same-site detail links; the prompt forbids entering details or clicking any
+booking action. Sources that predate it keep their specialised extractors
+(`birmingham-forward-steps`, `agent` for flyers, `newbeginnings-community`).
 
 The admin app (static, at `/admin`) has three screens: the listings screen, the
-source registry (`/admin/sources`) and a create form (`/admin/new`). The queue
-shows every listing by default, with a "Needs review" filter and a status badge;
-"Add listing" opens the create form. That form applies the same publication gate
-as the pipeline: complete records go live immediately, incomplete ones fall into
-review. The same screen lists public suggestions; "Use" prefills the form, after
-which the reviewer adds the venue and postcode.
+source registry (`/admin/sources`) and a create form (`/admin/new`). Listings
+shows every record by default with a "Needs review" filter, status badges, shared
+list filters and a source filter; "Add listing" opens the create form. That form
+applies the same publication gate as the pipeline: complete records go live
+immediately, incomplete ones fall into review. The same screen lists public
+suggestions; "Use" prefills the form (including any submitted venue/address/
+postcode).
 
 The public suggestion form is at `/submit` and links from the map header. It
-asks only for title, description, dates and times, web link and tags (from the
-existing vocabulary). Submissions land in `submissions` with `status: "pending"`
-through an unauthenticated callable with a honeypot and a per-IP limit of five an
-hour. Nothing reaches the map without review.
+collects title, description, dates and times, venue/address/postcode (with
+address/postcode autocomplete that can also be filled manually), web link and
+tags (from the existing vocabulary). Submissions land in `submissions` with
+`status: "pending"` through an unauthenticated callable with a honeypot and a
+per-IP limit of five an hour. Nothing reaches the map without review.
 
 "Run all sources" in `/admin/sources` (or "Run" on one source) starts the Cloud
 Run job through a callable, so data can be refreshed on demand; the callable uses
@@ -304,8 +329,10 @@ nightly model spend cannot run away unnoticed.
 
 | Choice | Reason |
 | --- | --- |
-| Next.js 16 (App Router) | One app for the public map and, later, the admin portal and its server actions |
-| Firebase Hosting (static export) | The public site needs no server: `out/` is plain files on a free CDN, and the KML ships as an asset. App Hosting returns when the admin needs server-side writes |
+| Next.js 16 (App Router, static export) | Public map, admin portal and submission form all ship as static files; all writes go through callable functions |
+| Firebase Hosting | `out/` is plain files on a free CDN; the KML ships as an asset |
+| Firestore + callable Cloud Functions | System of record and the only write path; rules deny direct client access |
+| Cloud Run Jobs + Scheduler | Nightly pipeline container; Chromium for the browser agent |
 | MapLibre GL JS + OpenFreeMap tiles | Genuinely free: no key, no view cap, commercial use allowed. No ToS restriction on caching, unlike Google Maps Platform |
 | Tailwind CSS v4 | Fast to iterate on the responsive layout |
 | `rrule` | Expands `FREQ=WEEKLY;BYDAY=WE` into real session dates |
@@ -363,32 +390,35 @@ Two details worth keeping:
 ## What works
 
 - Map with clustered pins, colour-coded by activity type, expanding on click.
-- Filters: free text, day, age band, free only, activity chips. Activity chips
-  are OR-ed; everything else is AND-ed.
+- Filters: address/postcode autocomplete (Photon via a server-side proxy with
+  Nominatim fallback, plus postcodes.io) with a 1–20 mile radius and visible
+  radius circle/centre on the map; free-text filter; day, age band, free only
+  and activity chips. Activity chips are OR-ed; everything else is AND-ed.
 - Sessions listed by day over a rolling 14-day window, with "Today"/"Tomorrow"
-  headings.
-- Selecting a pin or a row opens a detail card with the next sessions, address,
-  cost, contact (when the source had one), source attribution and a
-  "checked N days ago" note.
+  headings; selecting a row opens a scrollable detail card.
+- Detail card with next sessions, address, cost, contact (when printed), source
+  attribution, optional booking URL or free-text booking note and "checked N
+  days ago".
 - Responsive: sidebar + map on desktop, map + in-flow list sheet on mobile.
   The map reflows when the sheet opens instead of hiding behind it.
-- Exports: `/api/export.kml` — the "Download for Google Maps" button. 33
-  placemarks, importable into Google My Maps.
+- KML download for Google Maps, generated from the published snapshot.
 
-## Not in this spike
+## Outstanding
 
-Deliberately absent, in build order:
+In build order:
 
-1. Firestore and the publish job that swaps the snapshot the site reads. The
-   schema exists (`lib/schema.ts`) and the pipeline writes a validated file;
-   nothing writes to Firestore yet.
-2. Sandwell's extractor. The brief is written, the image flyers need a vision
-   model, and there is no API key configured.
-3. Admin portal, review queue, GDPR delete/export, audit log.
-4. Organiser submissions and the "claim this listing" flow.
-5. Per-listing pages (`/listing/[id]`) and ICS calendar export.
-6. Term-time and school-holiday exceptions — `termTimeOnly` is stored but not
-   yet applied to the expanded dates.
+1. **M8**: Cloud Monitoring alerting for failed executions and failed/zero-output
+   source runs; source cleanup and review-rate review.
+2. **M6**: remaining three boroughs without published listings — Coventry,
+   Dudley and Wolverhampton (Walsall and Solihull have small coverage).
+3. **M3/M7**: Google sign-in, admin diff view, organiser claims/self-service
+   updates; golden-set evaluation harness for agent extraction.
+4. **M9**: per-listing SEO pages, ICS calendar export, accessibility/DPIA/
+   privacy notice/ICO registration, retention/takedown jobs.
+5. **M10**: baby-friendly places layer (two independent signals, no stored
+   Google content).
+6. Applied term-time/school-holiday exceptions (currently `termTimeOnly` is
+   stored and displayed, not yet applied to expanded dates).
 
 ## Gotchas found during the spike
 
@@ -413,6 +443,6 @@ the centre when the sheet opened. The resize observer restores the previous cent
 
 ## Next step
 
-Milestone M2 in `docs/PLAN.md`: put the generated records behind Firestore,
-diff each run against the last, and publish the snapshot the site reads. The
-Sandwell vision extractor and the MCP tool surface follow.
+Finish **M8** (Cloud Monitoring alerting and source cleanup), then **M6**
+(coverage for Coventry, Dudley and Wolverhampton). See `docs/PLAN.md` for the
+full milestones and progress log.

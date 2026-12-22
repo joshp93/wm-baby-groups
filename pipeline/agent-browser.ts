@@ -10,7 +10,7 @@ import {
 import type { ExtractionResult, TokenUsage } from "./extract/types";
 import { isPermanent, permanent } from "./errors";
 import { RECORD_CONTRACT } from "./prompt";
-import { loadRobots } from "./robots";
+import { loadRobots, type RobotsRules } from "./robots";
 
 /** One model round trip per step, tools included. */
 const MAX_STEPS = 24;
@@ -20,6 +20,16 @@ const MAX_DETAIL_CHARS = 8_000;
 const MAX_BATCH_ITEMS = 30;
 const MAX_ITEMS = 40;
 const CLICK_WAIT_MS = 700;
+const MAX_EXTERNAL_OPENS = 4;
+const EXTERNAL_BLOCKED_PATH =
+  /\/(checkout|basket|cart|payment|payments|order|orders|register|signup|sign-in|signin|login|account)(\/|$)/i;
+
+interface ToolState {
+  /** External URLs seen in snapshots; only these can be opened. */
+  discoveredLinks: Set<string>;
+  externalRules: Map<string, RobotsRules>;
+  externalOpens: number;
+}
 
 /** Browser-like UA, with a project suffix; some sites refuse non-Mozilla UAs. */
 const USER_AGENT =
@@ -35,6 +45,8 @@ const ITEM_SELECTOR =
 /** Controls that reveal hidden page content, e.g. "Read More". */
 const EXPAND_PATTERN =
   "^(read more|show more|view more|see more|load more|show details|view details|more details|full details)\\b";
+
+const EXPAND_CONTROL_PATTERN = new RegExp(EXPAND_PATTERN, "i");
 
 const TOOLS = [
   {
@@ -172,7 +184,8 @@ function systemPrompt(): string {
     "- Start by calling open_url on the source URL.",
     "- The result lists numbered items. If details are behind items (table rows, cards), call click_items with all the indices you need, or click_item for a single one. Each returns only the text that appeared for that item, so a batch is much cheaper than one call per item.",
     "- Buttons, radio options and submit controls are listed as clickable items too; use them when a page asks you to choose a class or age tab or press a button to see availability. Click one such control at a time with click_item, then read_page: selecting a tab or button can reload the page.",
-    "- The snapshot also lists the page's links with their URLs. Open one directly with open_url when it leads to venue details, an info page or a timetable instead of guessing URLs; never guess URL paths.",
+    "- The snapshot also lists the page's links with their URLs, including links to other sites such as Eventbrite. Open same-site links directly with open_url when they lead to venue details, an info page or a timetable instead of guessing URL paths; never guess URL paths.",
+    "- Get details from the source pages first. If a session's price, age range, dates or other printed details are missing from the source, you may open its booking link from the links list with open_url to read them. Never complete a booking or purchase: do not enter personal details, and never click Book, Buy, Get tickets, Pay, Checkout, Register, Reserve, Continue, Confirm or Complete or anything that could start a booking. Stop and return what you have if a control might start a booking. External pages still obey robots.txt and only links listed in snapshots can be opened.",
     "- If several items are the same group on different days (headings that differ only by weekday), record them as ONE session with all those days and times, not one record per day.",
     "- If part of the page is hidden behind a 'Read more' / 'Show more' control, that control is listed as an item: click it and use the text it reveals.",
     "- Pages may print details only in images (posters, flyers, timetables). The snapshot lists visible images; call view_image with an index to look at one and read its text.",
@@ -453,7 +466,10 @@ async function listImages(
 }
 
 /**
- * Lists internal links on the page so the model can open detail pages directly.
+ * Lists visible links on the page, including external booking pages.
+ *
+ * Links in table rows or article cards come first, and labels carry card
+ * context (such as a session time) so repeated titles can be told apart.
  *
  * @param page Playwright page.
  * @returns Link labels and absolute URLs, capped and deduplicated.
@@ -461,7 +477,7 @@ async function listImages(
 async function collectLinks(
   page: Page,
 ): Promise<Array<{ label: string; url: string }>> {
-  const links = await page.evaluate(() => {
+  return await page.evaluate(() => {
     const seen = new Set<string>();
     const out: Array<{ label: string; url: string }> = [];
     const all = Array.from(document.querySelectorAll("a[href]")).filter(
@@ -472,10 +488,12 @@ async function collectLinks(
           "header, footer, nav, [role='banner'], [role='navigation'], [role='contentinfo']",
         ),
     );
-    const inRows = all.filter((anchor) => Boolean(anchor.closest("tr")));
+    const inCards = all.filter((anchor) =>
+      Boolean(anchor.closest("tr, article")),
+    );
     const ordered = [
-      ...inRows,
-      ...all.filter((anchor) => !inRows.includes(anchor)),
+      ...inCards,
+      ...all.filter((anchor) => !inCards.includes(anchor)),
     ];
 
     for (const anchor of ordered) {
@@ -499,27 +517,25 @@ async function collectLinks(
         ? ((container as HTMLElement).innerText ?? "")
             .replace(/\s+/g, " ")
             .trim()
-            .slice(0, 70)
+            .slice(0, 140)
         : "";
-      const label =
-        context && text.length < 18 && !context.startsWith(text)
-          ? `${text} — ${context}`
-          : text;
+      let label = text;
+      if (context) {
+        const lowerContext = context.toLowerCase();
+        const lowerText = text.toLowerCase();
+        const remainder = lowerContext.startsWith(lowerText)
+          ? context.slice(text.length).trim()
+          : context;
+        if (remainder && remainder.toLowerCase() !== lowerText) {
+          label = `${text} — ${remainder.slice(0, 90)}`;
+        }
+      }
 
       seen.add(href);
       out.push({ label, url: href });
     }
 
     return out;
-  });
-
-  const origin = new URL(page.url()).origin;
-  return links.filter((link) => {
-    try {
-      return new URL(link.url).origin === origin;
-    } catch {
-      return false;
-    }
   });
 }
 
@@ -553,16 +569,82 @@ interface ClickOutcome {
 }
 
 /**
+ * Normalises a link for discovered-URL comparisons.
+ *
+ * @param value Absolute URL.
+ * @returns URL without a fragment or trailing slash.
+ */
+function linkKey(value: string): string {
+  try {
+    const url = new URL(value);
+    url.hash = "";
+    return url.href.replace(/\/$/, "");
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Records the links returned in a snapshot so external booking links can be opened.
+ *
+ * @param state Tool state for this extraction.
+ * @param result A tool result that may include a links array.
+ */
+function rememberLinks(state: ToolState, result: unknown): void {
+  if (!result || typeof result !== "object") return;
+  const links = (result as { links?: unknown }).links;
+  if (!Array.isArray(links)) return;
+  for (const link of links) {
+    if (
+      link &&
+      typeof link === "object" &&
+      typeof (link as { url?: unknown }).url === "string"
+    ) {
+      state.discoveredLinks.add(linkKey((link as { url: string }).url));
+    }
+  }
+}
+
+/**
+ * Returns cached robots rules for an external origin.
+ *
+ * @param origin Scheme and host.
+ * @param state Tool state for this extraction.
+ * @returns Robots rules.
+ */
+async function rulesForOrigin(
+  origin: string,
+  state: ToolState,
+): Promise<RobotsRules> {
+  const cached = state.externalRules.get(origin);
+  if (cached) return cached;
+  const rules = await loadRobots(origin);
+  state.externalRules.set(origin, rules);
+  return rules;
+}
+
+/**
  * Clicks a set of items and returns only the text each click revealed.
  *
  * Items are clicked from the highest index down: opening one can insert a
  * detail row below it, which would otherwise shift the indices of later items.
+ * External pages are read-only except for expandable detail controls and
+ * same-site detail links that respect robots.txt.
  *
  * @param page Playwright page.
  * @param indices Item indices from the last listing.
+ * @param sourceOrigin Origin of the source being extracted.
+ * @param sourceRules Robots rules for the source origin.
+ * @param state Tool state for this extraction.
  * @returns Per-item outcome plus the refreshed item list.
  */
-async function clickItems(page: Page, indices: number[]): Promise<unknown> {
+async function clickItems(
+  page: Page,
+  indices: number[],
+  sourceOrigin: string,
+  sourceRules: RobotsRules,
+  state: ToolState,
+): Promise<unknown> {
   const ordered = [...new Set(indices)].sort((a, b) => b - a);
   const clicked: ClickOutcome[] = [];
 
@@ -582,6 +664,57 @@ async function clickItems(page: Page, indices: number[]): Promise<unknown> {
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 100);
+    const link = await item
+      .evaluate((element) => {
+        const anchor = element.closest("a");
+        const href = anchor ? (anchor as HTMLAnchorElement).href : null;
+        return href && /^https?:/i.test(href) ? href : null;
+      })
+      .catch(() => null);
+    const pageOrigin = new URL(page.url()).origin;
+    let blocked: string | null = null;
+
+    if (pageOrigin !== sourceOrigin) {
+      if (!EXPAND_CONTROL_PATTERN.test(label)) {
+        if (link) {
+          try {
+            const target = new URL(link);
+            if (target.origin !== pageOrigin) {
+              blocked = "external pages are read-only; only details on this page can be read";
+            } else if (EXTERNAL_BLOCKED_PATH.test(target.pathname)) {
+              blocked = "that link may start a booking flow; not following it";
+            } else {
+              const targetRules = await rulesForOrigin(target.origin, state);
+              if (!targetRules.canFetch(`${target.pathname}${target.search}`)) {
+                blocked = `robots.txt disallows ${target.pathname}`;
+              }
+            }
+          } catch {
+            blocked = "that link is not a valid URL";
+          }
+        } else {
+          blocked = "external pages are read-only; only expandable details can be clicked";
+        }
+      }
+    } else if (link) {
+      try {
+        const target = new URL(link);
+        if (target.origin !== sourceOrigin) {
+          blocked =
+            "external links must be opened with open_url using the URL from the links list";
+        } else if (!sourceRules.canFetch(`${target.pathname}${target.search}`)) {
+          blocked = `robots.txt disallows ${target.pathname}`;
+        }
+      } catch {
+        blocked = "that link is not a valid URL";
+      }
+    }
+
+    if (blocked) {
+      clicked.push({ index, label, error: blocked, changed: false });
+      continue;
+    }
+
     const before = await pageText(page);
 
     try {
@@ -817,6 +950,11 @@ export async function extractWithBrowserAgent({
 
   const origin = new URL(source.url).origin;
   const rules = await loadRobots(origin);
+  const toolState: ToolState = {
+    discoveredLinks: new Set<string>(),
+    externalRules: new Map<string, RobotsRules>(),
+    externalOpens: 0,
+  };
   const channel = process.env.WM_BROWSER_CHANNEL?.trim();
 
   const browser =
@@ -873,7 +1011,14 @@ export async function extractWithBrowserAgent({
       const pendingImages: string[] = [];
       for (const call of message.tool_calls) {
         const attachments: string[] = [];
-        const result = await runTool(page, origin, rules, call, attachments);
+        const result = await runTool(
+          page,
+          origin,
+          rules,
+          toolState,
+          call,
+          attachments,
+        );
         messages.push({
           role: "tool",
           tool_call_id: call.id,
@@ -914,13 +1059,16 @@ export async function extractWithBrowserAgent({
  * @param page Playwright page.
  * @param origin Allowed origin for navigation.
  * @param rules robots.txt rules for that origin.
+ * @param state Tool state for this extraction.
  * @param call Tool call from the model.
+ * @param attachments Receives image data URLs.
  * @returns Tool result for the conversation.
  */
 async function runTool(
   page: Page,
   origin: string,
-  rules: Awaited<ReturnType<typeof loadRobots>>,
+  rules: RobotsRules,
+  state: ToolState,
   call: ToolCall,
   attachments: string[] = [],
 ): Promise<unknown> {
@@ -933,12 +1081,44 @@ async function runTool(
 
   try {
     if (call.function.name === "open_url") {
-      const url = new URL(String(args.url ?? ""));
-      if (url.origin !== origin) {
-        return { error: `only ${origin} may be opened` };
+      let url: URL;
+      try {
+        url = new URL(String(args.url ?? ""));
+      } catch {
+        return { error: "url must be an absolute http(s) URL" };
       }
-      if (!rules.canFetch(`${url.pathname}${url.search}`)) {
-        return { error: `robots.txt disallows ${url.pathname}` };
+      if (!/^https?:$/.test(url.protocol)) {
+        return { error: "url must be an absolute http(s) URL" };
+      }
+
+      const path = `${url.pathname}${url.search}`;
+      if (url.origin === origin) {
+        if (!rules.canFetch(path)) {
+          return { error: `robots.txt disallows ${url.pathname}` };
+        }
+      } else {
+        if (!state.discoveredLinks.has(linkKey(url.href))) {
+          return {
+            error:
+              "only links listed in the page snapshot may be opened; use the URL from the links list",
+          };
+        }
+        if (EXTERNAL_BLOCKED_PATH.test(url.pathname)) {
+          return {
+            error: "that link looks like part of a booking flow and will not be opened",
+          };
+        }
+        if (state.externalOpens >= MAX_EXTERNAL_OPENS) {
+          return {
+            error:
+              "external link limit reached; return the records with the details you already have",
+          };
+        }
+        const externalRules = await rulesForOrigin(url.origin, state);
+        if (!externalRules.canFetch(path)) {
+          return { error: `robots.txt disallows ${url.pathname}` };
+        }
+        state.externalOpens += 1;
       }
 
       await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 45_000 });
@@ -946,7 +1126,9 @@ async function runTool(
       await scrollThroughPage(page);
       await page.waitForLoadState("networkidle", { timeout: 3_000 }).catch(() => {});
       await page.waitForTimeout(CLICK_WAIT_MS);
-      return await snapshot(page);
+      const current = await snapshot(page);
+      rememberLinks(state, current);
+      return current;
     }
 
     if (call.function.name === "click_item") {
@@ -954,7 +1136,9 @@ async function runTool(
       if (!Number.isInteger(index) || index < 0) {
         return { error: "index must be a non-negative integer" };
       }
-      return await clickItems(page, [index]);
+      const result = await clickItems(page, [index], origin, rules, state);
+      rememberLinks(state, result);
+      return result;
     }
 
     if (call.function.name === "click_items") {
@@ -968,7 +1152,9 @@ async function runTool(
       if (indices.length > MAX_BATCH_ITEMS) {
         return { error: `at most ${MAX_BATCH_ITEMS} items per call` };
       }
-      return await clickItems(page, indices);
+      const result = await clickItems(page, indices, origin, rules, state);
+      rememberLinks(state, result);
+      return result;
     }
 
     if (call.function.name === "view_image") {
@@ -985,7 +1171,9 @@ async function runTool(
     }
 
     if (call.function.name === "read_page") {
-      return await snapshot(page);
+      const current = await snapshot(page);
+      rememberLinks(state, current);
+      return current;
     }
 
     return { error: `unknown tool ${call.function.name}` };

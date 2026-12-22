@@ -1,8 +1,10 @@
 # Implementation plan
 
-Status: **living document.** The UI spike (milestone M0) is complete and merged.
-This plan supersedes the earlier per-source deterministic-scraper design; the
-recon in `docs/RECON.md` is why.
+Status: **living document.** M0–M5 are shipped (see Progress below); the app is
+live at <https://wm-baby-groups.web.app>. Current focus is **M8 (alerting and
+source cleanup)** and **M6 (coverage for the remaining boroughs)**. This plan
+supersedes the earlier per-source deterministic-scraper design; the recon in
+`docs/RECON.md` is why.
 
 - [1. What this is](#1-what-this-is)
 - [2. Decisions](#2-decisions)
@@ -568,66 +570,67 @@ M1 and M2 together are the critical path; everything after is additive.
 
 ### Progress
 
-- **M0 complete.**
-- **M1 in progress, Birmingham end to end.** Done: `lib/schema.ts` as the single
-  contract, the deterministic tool layer (robots parsing, cached fetch with
-  content hashes, table extraction, schedule parsing, postcode repair,
-  postcodes.io with a disk cache, stable ids, the publication gate), the agent
-  adapter, both briefs, and the deterministic Birmingham extractor. A full run
-  yields 139 rows: 114 published with no human involvement, 21 held for review
-  (20 of them because a row lists several time ranges), 1 skipped for a
-  postcode that no longer exists. Also shipped: vocabulary tagging, one row per
-  listing in the site, and the snapshot/fixture split.
-- **M2 complete.** A `Store` interface with two
-  backends (JSON file for local runs and tests, Firestore via the Admin SDK),
-  merge that preserves `overrides` and review decisions, two-miss expiry with
-  restore, run diffs persisted per run, and `npm run snapshot` publishing from
-  the store rather than from files. Verified twice: a second run over unchanged
-  data reports `+0 ~0 -0 135 unchanged`, on both backends.
-- **Deployed.** `wm-baby-groups` now runs as a static export on Firebase
-  Hosting (<https://wm-baby-groups.web.app>), with Firestore created in
-  `europe-west2` and deny-all rules. The choice of static export over App
-  Hosting is deliberate: the public site needs no server, and App Hosting
-  returns when the admin portal does.
-- **Known gap, now closed:** ADC is configured (`gcloud auth application-default
-  login` with `wm-baby-groups` as the quota project), and production Firestore
-  holds the 135 records. The scheduled job should still use a service account
-  rather than a person's credentials.
-- **M3 mostly shipped.** The queue at `/admin`: email/password sign-in, an
-  allowlist in `config/admins`, and five callable functions (`whoami`, `queue`,
-  `save`, `review`, `remove`). Edits are stored as `overrides` so ingest cannot
-  undo them, every mutation writes an `auditLog` entry, and rejected records are
-  retained rather than deleted. Verified end to end against production with a
-  throwaway admin: queue → no-op save → approve → reopen, then the test user and
-  its audit entries were removed.
-- **Data decoupled from the build.** The site is now a static shell that fetches
-  `listings.json` at runtime from `gs://wm-baby-groups-data`; `pipeline/publish.ts
-  --upload` writes it there with a 60-second cache. Refreshing the listings no
-  longer needs a rebuild or a Hosting release — and it means a scheduled job can
-  update data with only object-write permission.
-- **M4 shipped.** `pipeline/verify.ts` re-checks each published record: the
-  source URL still responds (deduplicated per source) and the postcode still
-  resolves within 500 m of the stored coordinates. One failure flags, three
-  consecutive failures withhold for review, and a pass restores. Runs are
-  recorded in `verifyRuns`. Verified against production: 125 checked, 0 failing.
-- **M8 shipped, except alerting.** The pipeline is containerised and runs nightly
-  on Cloud Run Jobs at 05:00 Europe/London, triggered by Cloud Scheduler: ingest,
-  verify, publish to the data bucket. A run that publishes more than 20% fewer
-  records than the previous one exits non-zero so the job fails loudly. Alerting
-  on those failures still needs a Cloud Monitoring policy and a notification
-  channel.
-- **Outstanding for M3:** Google sign-in (needs an OAuth client in the console),
-  organiser submissions and the claim flow, and a diff view in the admin.
-- **Extraction refinements:** a listing that runs several times a day is now one
-  record with `schedule.slots` (e.g. 10:00–12:00 and 13:00–14:30) instead of
-  several records, and a listing with no date or time publishes with a warning
-  as long as the source prints a contact. Where the source gives different times
-  on different days, `schedule.slotsByDay` keeps them apart instead of pooling
-  them. Birmingham now yields 126 records: 125 published, 0 needing review, 10
-  stale duplicates expired.
-- **Outstanding for M1:** the Sandwell vision extractor (needs a model key), an
-  MCP transport (the tools are plain modules today), and the golden-set eval
-  harness.
+- **M0 complete** — map, layout, filters, KML and responsive layout.
+- **M1 shipped, browser-agent first.** `lib/schema.ts` is the single contract;
+  the deterministic layer owns robots parsing, cached fetch/content hashes,
+  geocoding, stable ids, the publication gate and cost estimation. The
+  **browser agent** (`pipeline/agent-browser.ts`) is the default extractor for
+  new sources: Playwright + tool calls (`open_url`, `click_item`, `click_items`,
+  `view_image`, `read_page`), hidden-text filtering, lazy-load scrolling,
+  form-control items, link snapshots and safety-guarded external booking-link
+  reading (source first, robots checked, checkout paths blocked, max four
+  external opens, no booking/purchase actions). It runs on DeepSeek
+  `deepseek-flash` at `https://api.deepseek.com/v1`; cost is recorded per run
+  from peak/off-peak token rates. Outstanding: golden-set eval harness and MCP
+  transport.
+- **M2 complete** — `Store` interface with JSON-file and Firestore backends,
+  overrides/review preservation, two-miss expiry with restore, per-run diffs,
+  snapshot publishing from the store.
+- **M3 shipped, with follow-ups.** Firestore + deny-all rules, static export on
+  Firebase Hosting (<https://wm-baby-groups.web.app>), email/password admin
+  auth and `config/admins`. Admin has three screens: Listings (`/admin` — all
+  records, needs-review filter, shared list filters, source filter/deep link,
+  stored review reasons, source selector, address/postcode autocomplete to fill
+  fields, optional free-text booking links, manual create, submissions inbox),
+  Sources (`/admin/sources` — CRUD, descriptions as agent hints, manual run,
+  recent runs with cost/tokens, log links and Published deep links) and New
+  record (`/admin/new`). Every mutation is audited; edits become overrides.
+  Public `/submit` suggestion form (with venue/address/postcode fields, honeypot
+  and per-IP limit) is live. Outstanding: Google sign-in (OAuth client in
+  console), diff view, organiser claim/self-service update flow.
+- **M4 shipped** — `pipeline/verify.ts` checks source URL + postcode within
+  500 m; flags on one failure, withholds for review after three, restores on
+  pass; runs recorded in `verifyRuns`.
+- **M5 shipped** — deterministic vocabulary tagging from approved tags in
+  `lib/tags.ts` (including `Breastfeeding support`) plus factual tags (Free,
+  Booking required, Term time only); evidence-based.
+- **M6 in progress — coverage.** As of 22 Dec 2026: 27 enabled sources (24
+  browser-agent, 1 deterministic Birmingham, 1 agent flyer, 1 specialised
+  New Beginnings); 212 published listings across **4 boroughs** — Birmingham 165,
+  Sandwell 43, Walsall 3, Solihull 1; 26 needs review. Missing **Coventry,
+  Dudley, Wolverhampton**; Walsall/Solihull still thin. Next: source discovery
+  and review-rate coverage per borough.
+- **M7 partial** — public submission form + admin inbox + manual add shipped;
+  organiser claims / self-service updates outstanding.
+- **M8 shipped, except alerting.** Pipeline container on Cloud Run Jobs
+  (`wm-baby-groups-pipeline`, 4 GiB/2 vCPU, 5-way concurrency, 60-min timeout,
+  `max-retries=1`) runs nightly at **05:00 Europe/London** (off-peak year-round)
+  via Cloud Scheduler: ingest → verify → publish to the data bucket. Deterministic
+  failures are logged as `failed, not retried` without retrying; transient
+  failures exit non-zero for a retry; per-source >20% drop anomalies are
+  reported. Run cost/duration are stored. Outstanding: Cloud Monitoring alert
+  policy + notification channel, and cleanup of dead/failing sources.
+- **M9 not started** — SEO per-listing pages, ICS export, accessibility,
+  privacy notice/DPIA/ICO registration, retention/takedown jobs.
+- **M10 not started** — baby-friendly places layer.
+
+Other shipped details worth remembering: `schedule.slots` / `slotsByDay` and
+monthly recurrence (`FREQ=MONTHLY;BYDAY=2FR` / `BYMONTHDAY=N`); day/time
+consolidation; 48-month age cap; `bookingUrl` accepts URLs or free text such as
+“Pay on arrival”; address autocomplete is proxied through `geocodeAddress`
+(Photon + Nominatim fallback) to avoid CORS, with postcodes.io for postcodes;
+map detail popup scrolls within viewport; Recent runs totals show estimated
+token cost (compute not included).
 
 ## 18. Cost
 
