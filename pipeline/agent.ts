@@ -5,6 +5,11 @@ import type { ExtractedRecord, ExtractionResult, TokenUsage } from "./extract/ty
 import { buildPrompt } from "./prompt";
 import type { SourceConfig } from "./sources";
 
+const AgentSlotSchema = z.object({
+  start: z.string(),
+  end: z.string().nullable().optional(),
+});
+
 const AgentRecordSchema = z.object({
   sourceRef: z.string().min(1).optional(),
   title: z.string().min(1),
@@ -16,9 +21,9 @@ const AgentRecordSchema = z.object({
   schedule: z
     .object({
       days: z.array(z.string()),
-      slots: z.array(z.object({ start: z.string(), end: z.string() })).min(1).optional(),
+      slots: z.array(AgentSlotSchema).min(1).optional(),
       slotsByDay: z
-        .record(z.array(z.object({ start: z.string(), end: z.string() })).min(1))
+        .record(z.array(AgentSlotSchema).min(1))
         .optional(),
       /** `yyyy-mm-dd` when the item prints a specific calendar date. */
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -226,6 +231,19 @@ function unfence(content: string): string {
 }
 
 /**
+ * Drops a null or empty slot end so only printed end times are kept.
+ *
+ * @param slot Slot as returned by the model.
+ * @returns Slot with an optional end.
+ */
+function cleanSlot(slot: {
+  start: string;
+  end?: string | null;
+}): { start: string; end?: string } {
+  return { start: slot.start, ...(slot.end ? { end: slot.end } : {}) };
+}
+
+/**
  * Validates and converts an agent response into pipeline records.
  *
  * @param content Raw model output holding `{ "records": [...] }`.
@@ -266,9 +284,18 @@ export function parseAgentRecords(content: string): ExtractedRecord[] {
 
   return parsed.data.records.map((record, index) => {
     const schedule = record.schedule;
-    const firstSlot = schedule?.slotsByDay
-      ? Object.values(schedule.slotsByDay)[0]?.[0]
-      : schedule?.slots?.[0];
+    const slots = schedule?.slots?.map(cleanSlot);
+    const slotsByDay = schedule?.slotsByDay
+      ? Object.fromEntries(
+          Object.entries(schedule.slotsByDay).map(([day, daySlots]) => [
+            day,
+            daySlots.map(cleanSlot),
+          ]),
+        )
+      : undefined;
+    const firstSlot = slotsByDay
+      ? Object.values(slotsByDay)[0]?.[0]
+      : slots?.[0];
     const bookingUrl = record.bookingUrl?.trim() || undefined;
 
     return {
@@ -282,9 +309,12 @@ export function parseAgentRecords(content: string): ExtractedRecord[] {
               oneOff: `${schedule.date}T${firstSlot.start}`,
             }
           : {
-              days: schedule.days,
-              ...(schedule.slots ? { slots: schedule.slots } : {}),
-              ...(schedule.slotsByDay ? { slotsByDay: schedule.slotsByDay } : {}),
+              days:
+                schedule.days.length > 0
+                  ? schedule.days
+                  : Object.keys(slotsByDay ?? {}),
+              ...(slots ? { slots } : {}),
+              ...(slotsByDay ? { slotsByDay } : {}),
               ...(schedule.monthly ? { monthly: schedule.monthly } : {}),
             }
         : null,

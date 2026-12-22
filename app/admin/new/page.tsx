@@ -218,25 +218,26 @@ export default function NewListingPage() {
     setError(null);
     setNotice(null);
 
+    const end = form.end ? { end: form.end } : {};
     const schedule =
       form.mode === "recurring"
-        ? { days: form.days, slots: [{ start: form.start, end: form.end }], termTimeOnly: form.termTimeOnly }
+        ? { days: form.days, slots: [{ start: form.start, ...end }], termTimeOnly: form.termTimeOnly }
         : form.mode === "oneoff"
-          ? { date: form.date, start: form.start, end: form.end }
+          ? { date: form.date, start: form.start, ...end }
           : form.mode === "monthly"
             ? {
                 monthly:
                   form.monthlyKind === "nth"
                     ? {
                         start: form.start,
-                        end: form.end,
+                        ...end,
                         nth: Number(form.nth),
                         weekday: form.monthlyWeekday,
                         termTimeOnly: form.termTimeOnly,
                       }
                     : {
                         start: form.start,
-                        end: form.end,
+                        ...end,
                         day: Number(form.monthlyDay),
                         termTimeOnly: form.termTimeOnly,
                       },
@@ -473,8 +474,11 @@ export default function NewListingPage() {
                   Start
                   <input type="time" value={form.start} onChange={(event) => set("start", event.target.value)} className="mt-1 rounded-lg border border-stone-200 px-3 py-2 text-sm" />
                 </label>
-                <label className="block text-xs font-medium text-stone-600">
-                  End
+                <label
+                  className="block text-xs font-medium text-stone-600"
+                  title="Leave blank when the source gives no end time"
+                >
+                  End (optional)
                   <input type="time" value={form.end} onChange={(event) => set("end", event.target.value)} className="mt-1 rounded-lg border border-stone-200 px-3 py-2 text-sm" />
                 </label>
               </div>

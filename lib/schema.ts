@@ -63,7 +63,8 @@ export const WeekdaySchema = z.enum(WEEKDAY_CODES);
 
 export const ScheduleSlotSchema = z.object({
   start: z.string().regex(TIME_PATTERN, "expected HH:MM"),
-  end: z.string().regex(TIME_PATTERN, "expected HH:MM"),
+  /** Omitted when the source prints only a start time. */
+  end: z.string().regex(TIME_PATTERN, "expected HH:MM").optional(),
 });
 
 export const ScheduleSchema = z
@@ -73,7 +74,8 @@ export const ScheduleSchema = z
     rrule: z.string().optional(),
     /** Wall-clock start in Europe/London, e.g. `2026-01-07T10:00`. */
     dtstart: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/),
-    durationMins: z.number().int().positive().max(600),
+    /** Omitted when the source gives no end time or duration. */
+    durationMins: z.number().int().positive().max(600).optional(),
     timezone: z.literal("Europe/London"),
     termTimeOnly: z.boolean().optional(),
     /**
@@ -95,12 +97,16 @@ export const ScheduleSchema = z
   .refine(
     (schedule) =>
       (!schedule.slots ||
-        schedule.slots.every((slot) => slot.start !== slot.end)) &&
+        schedule.slots.every(
+          (slot) => slot.end === undefined || slot.start !== slot.end,
+        )) &&
       (!schedule.slotsByDay ||
         Object.values(schedule.slotsByDay).every((slots) =>
-          slots.every((slot) => slot.start !== slot.end),
+          slots.every(
+            (slot) => slot.end === undefined || slot.start !== slot.end,
+          ),
         )),
-    { message: "a slot must have a duration", path: ["slots"] },
+    { message: "a printed end time must differ from the start", path: ["slots"] },
   )
   .refine(
     (schedule) =>

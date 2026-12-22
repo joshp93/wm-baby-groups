@@ -74,7 +74,7 @@ client app (excluded in `robots.txt`) that talks to callable Cloud Functions in
   the functions use the Admin SDK and validate every edit against the shared
   schema.
 - **Functions**: `whoami`, `queue`, `save`, `review` (approve / reject / reopen),
-  `remove`, `listSources`, `saveSource`, `removeSource`, `recentRuns`,
+  `remove`, `listSources`, `saveSource`, `removeSource`, `recentRuns`, `listRuns`,
   `triggerRun`, `createListing`, `submitListing`, `listSubmissions`,
   `dismissSubmission`, `geocodeAddress`.
 - **Listings (`/admin`)**: every listing by default with a "Needs review"
@@ -89,6 +89,12 @@ client app (excluded in `robots.txt`) that talks to callable Cloud Functions in
   source manually; recent runs show duration, token/cost estimates, a link to
   the source's cloud logs, and Published counts linking to that source's
   filtered listings.
+- **Runs (`/admin/runs`)**: all recorded source runs, paginated at 30 and
+  grouped by date; all-time spend, average cost per source run and average
+  cost per all-runs invocation; text filter across source, run id, execution
+  and date; ordering by date (newest/oldest) and within each date by source,
+  cost, duration or published count; the same Cloud Logging and published-list
+  links as Recent runs.
 - **New record (`/admin/new`)**: manual creation with the same address search,
   source dropdown and publication gate as ingest, plus the public-submission
   inbox for converting suggestions.
@@ -192,11 +198,11 @@ Current production state (22 Dec 2026):
 
 | | |
 | --- | --- |
-| Enabled sources | 27 (24 browser-agent, 3 specialised) |
-| Published listings | 212 |
-| Boroughs represented | Birmingham 165, Sandwell 43, Walsall 3, Solihull 1 |
+| Enabled sources | 53 (50 browser-agent, 3 specialised), plus 6 disabled because the site blocks automated access; new coverage sources await the next run |
+| Published listings | 212 (from the last run) |
+| Boroughs published so far | Birmingham 165, Sandwell 43, Walsall 3, Solihull 1 |
 | Needs review | 26 |
-| Missing boroughs | Coventry, Dudley, Wolverhampton |
+| Boroughs with sources | All 7 — Birmingham 15, Coventry 4, Dudley 7, Sandwell 11, Solihull 5, Walsall 5, Wolverhampton 4 (+2 unassigned specialist sources) |
 
 `docs/PLAN.md` explains the split: code owns fetching, identity, geocoding,
 publication and the safety guards; the agent owns interpreting pages, posters
@@ -248,9 +254,13 @@ Per-source published counts dropping by more than 20% against that source's
 previous run are reported as anomalies. Deterministic failures (robots block,
 invalid model output, anomalies, 4xx) are reported as `failed, not retried`;
 transient failures (timeouts, 429/5xx, unhandled errors) fail the execution so
-Cloud Run retries it up to `max-retries=1`. **Alerting is not wired yet** — this
-is the remaining part of M8: Cloud Monitoring alerts for failed executions and
-failed/zero-output source runs.
+Cloud Run retries it up to `max-retries=1`. Cloud Monitoring email alerts (to
+the project owner) are configured for failed executions plus source failures,
+anomalies and sources that drop from records to nothing in a run. The
+source/anomaly alert is a log-based alert: each run's `WM_ALERT` summary line
+sends one notification containing the Cloud Run execution name, the affected
+source ids and the per-source reason (failure message or published count
+before/after), with no separate recovery email.
 
 Sources live in the `sources` collection, not in code. Admins add, edit, disable
 and remove them at `/admin/sources`; each one is a web link plus a description
@@ -269,22 +279,35 @@ everything enabled in the database. The admin page also has "Run all sources"
 and a per-source "Run", which start the Cloud Run job on demand.
 
 New sources are read by the **browser agent** (`pipeline/agent-browser.ts`): the
-model opens the link, lists clickable items (rows, cards, buttons, radio labels,
-submit controls), can click in batches (returning only the text each click
-revealed), scrolls lazy content, hides `opacity: 0` overlays, views poster
-images via `view_image`, and reads a list of page links including external
-booking pages. It is confined to the source origin for normal navigation, obeys
-`robots.txt`, reads up to 24,000 characters of page text (64,000 char tool
-result cap) and stops after 24 steps. External booking links listed in the
-snapshot may be opened for missing details only under strict guards: per-origin
-robots checks, checkout/payment/login path blocking, max four external opens,
-and read-only external pages except expandable details or robots-checked
-same-site detail links; the prompt forbids entering details or clicking any
-booking action. Sources that predate it keep their specialised extractors
+model opens the link, lists clickable items (rows, cards including Ionic
+listing cards, result-card links, tabs, buttons, radio labels, submit
+controls), can click in batches (returning only the text each click revealed;
+when a click navigates to a detail page it captures that page's text and
+returns to the list before the next item), scrolls lazy content, hides
+`opacity: 0` overlays, reads embedded timetable/booking-widget frames as
+"Embedded content from ..." sections (whitespace-normalised, with frame URLs
+not directly openable), views poster images via `view_image`, extracts text
+from linked PDF timetables (via `pdfjs-dist`), and reads a list of page links
+including external booking pages. It is confined to the source origin for
+normal navigation, obeys `robots.txt`, reads up to 24,000 characters of page
+text (64,000 char tool result cap) and stops after 24 steps. It may interact
+safely with booking forms and timetables (tabs, category/age choices, date
+selectors, "More info", "Show details", "Select", "Tickets") and open listed
+booking links for missing details, while refusing controls that would book,
+reserve, confirm, pay, check out, register, complete, continue or submit, and
+never entering personal details. External pages still have per-origin robots
+checks, checkout/payment/login path blocking and a max of four external opens.
+Sources that predate it keep their specialised extractors
 (`birmingham-forward-steps`, `agent` for flyers, `newbeginnings-community`).
+Slots may carry only a start time when the source prints no end time or
+duration (`end` and `durationMins` are omitted; the UI and KML show the start
+only), and titles must include printed programme/stage context when a row
+label alone would be meaningless away from the source page (for example "Sing
+& Sign Babes" rather than "Babes").
 
-The admin app (static, at `/admin`) has three screens: the listings screen, the
-source registry (`/admin/sources`) and a create form (`/admin/new`). Listings
+The admin app (static, at `/admin`) has four screens: the listings screen, the
+source registry (`/admin/sources`), the runs browser (`/admin/runs`) and a
+create form (`/admin/new`). Listings
 shows every record by default with a "Needs review" filter, status badges, shared
 list filters and a source filter; "Add listing" opens the create form. That form
 applies the same publication gate as the pipeline: complete records go live
@@ -407,12 +430,16 @@ Two details worth keeping:
 
 In build order:
 
-1. **M8**: Cloud Monitoring alerting for failed executions and failed/zero-output
-   source runs; source cleanup and review-rate review.
-2. **M6**: remaining three boroughs without published listings — Coventry,
-   Dudley and Wolverhampton (Walsall and Solihull have small coverage).
+1. **M6**: run the 53 enabled sources (including the new Coventry, Dudley,
+   Solihull, Walsall and Wolverhampton coverage) and review coverage and
+   review rates per borough. Blocked and documented in the registry: Tots Play
+   x5 (BookThatIn `robots.txt` disallows `/BookingWidget`) and WIN Playgroups
+   (Cloudflare security verification blocks service pages); babyballet works
+   through the embedded Thinksmart timetable frames on the allowed school pages.
+2. **M8 follow-up**: source cleanup and review-rate review; golden-set
+   evaluation harness for agent extraction.
 3. **M3/M7**: Google sign-in, admin diff view, organiser claims/self-service
-   updates; golden-set evaluation harness for agent extraction.
+   updates.
 4. **M9**: per-listing SEO pages, ICS calendar export, accessibility/DPIA/
    privacy notice/ICO registration, retention/takedown jobs.
 5. **M10**: baby-friendly places layer (two independent signals, no stored
@@ -443,6 +470,7 @@ the centre when the sheet opened. The resize observer restores the previous cent
 
 ## Next step
 
-Finish **M8** (Cloud Monitoring alerting and source cleanup), then **M6**
-(coverage for Coventry, Dudley and Wolverhampton). See `docs/PLAN.md` for the
-full milestones and progress log.
+Run the nightly pipeline with the 53 enabled sources and review **M6**
+coverage and review rates across the seven boroughs (Coventry, Dudley,
+Solihull, Walsall and Wolverhampton gained dedicated sources). See
+`docs/PLAN.md` for the full milestones and progress log.

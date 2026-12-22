@@ -432,6 +432,229 @@ export const recentRuns = onCall(async (request) => {
   return { runs: snapshot.docs.map((document) => document.data()) };
 });
 
+const RUN_SORTS = [
+  "date_desc",
+  "date_asc",
+  "source_asc",
+  "source_desc",
+  "cost_desc",
+  "cost_asc",
+  "duration_desc",
+  "duration_asc",
+  "published_desc",
+  "published_asc",
+] as const;
+
+type RunSort = (typeof RUN_SORTS)[number];
+
+interface RunRecord {
+  runId: string;
+  sourceId: string;
+  sourceName?: string;
+  generatedAt: string;
+  execution?: string;
+  costUsd?: number;
+  durationMs?: number;
+  counts?: { published?: number };
+  usage?: { promptTokens?: number; completionTokens?: number };
+  [key: string]: unknown;
+}
+
+const RunsPageSchema = z.object({
+  page: z.number().int().min(1).default(1),
+  pageSize: z.number().int().min(1).max(100).default(30),
+  query: z.string().max(200).default(""),
+  sort: z.enum(RUN_SORTS).default("date_desc"),
+});
+
+const INVOCATION_GAP_MS = 30 * 60 * 1000;
+
+/**
+ * Estimates how many pipeline invocations the recorded source runs came from.
+ *
+ * Runs tagged with a Cloud Run execution name are grouped by that name. Older
+ * runs have no execution field, so consecutive runs less than 30 minutes apart
+ * are treated as one invocation.
+ *
+ * @param runs Recorded source runs.
+ * @returns Total invocations and how many carried cost data.
+ */
+function invocationSummary(runs: RunRecord[]): {
+  invocations: number;
+  costedInvocations: number;
+} {
+  const executions = new Map<string, boolean>();
+  const unlabelled: RunRecord[] = [];
+
+  for (const run of runs) {
+    if (run.execution) {
+      const hadCost = executions.get(run.execution) ?? false;
+      executions.set(
+        run.execution,
+        hadCost || typeof run.costUsd === "number",
+      );
+    } else {
+      unlabelled.push(run);
+    }
+  }
+
+  unlabelled.sort(
+    (a, b) => Date.parse(a.generatedAt) - Date.parse(b.generatedAt),
+  );
+  const clusters: Array<{ last: number; hasCost: boolean }> = [];
+  for (const run of unlabelled) {
+    const time = Date.parse(run.generatedAt);
+    if (!Number.isFinite(time)) continue;
+    const hasCost = typeof run.costUsd === "number";
+    const current = clusters[clusters.length - 1];
+    if (!current || time - current.last > INVOCATION_GAP_MS) {
+      clusters.push({ last: time, hasCost });
+    } else {
+      current.last = Math.max(current.last, time);
+      current.hasCost = current.hasCost || hasCost;
+    }
+  }
+
+  const labelled = [...executions.values()];
+  return {
+    invocations: labelled.length + clusters.length,
+    costedInvocations:
+      labelled.filter(Boolean).length + clusters.filter((c) => c.hasCost).length,
+  };
+}
+
+/**
+ * Builds a comparator for the runs page; non-date sorts stay grouped by date
+ * and order runs within each day.
+ *
+ * @param sort Requested sort order.
+ * @returns Comparator over run records.
+ */
+function runComparator(sort: RunSort): (a: RunRecord, b: RunRecord) => number {
+  const time = (run: RunRecord) => {
+    const parsed = Date.parse(run.generatedAt);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  const source = (run: RunRecord) =>
+    `${run.sourceId} ${run.sourceName ?? ""}`.toLowerCase();
+  const cost = (run: RunRecord) =>
+    typeof run.costUsd === "number" ? run.costUsd : -1;
+  const duration = (run: RunRecord) =>
+    typeof run.durationMs === "number" ? run.durationMs : -1;
+  const published = (run: RunRecord) =>
+    typeof run.counts?.published === "number" ? run.counts.published : -1;
+  const tieBreak = (a: RunRecord, b: RunRecord) =>
+    a.runId.localeCompare(b.runId);
+
+  if (sort === "date_asc") {
+    return (a, b) => time(a) - time(b) || tieBreak(a, b);
+  }
+  if (sort === "date_desc") {
+    return (a, b) => time(b) - time(a) || tieBreak(a, b);
+  }
+
+  return (a, b) => {
+    const dateOrder = time(b) - time(a);
+    if (dateOrder !== 0) return dateOrder;
+
+    if (sort === "source_asc") {
+      return source(a).localeCompare(source(b)) || tieBreak(a, b);
+    }
+    if (sort === "source_desc") {
+      return source(b).localeCompare(source(a)) || tieBreak(a, b);
+    }
+    if (sort === "cost_desc") {
+      return cost(b) - cost(a) || tieBreak(a, b);
+    }
+    if (sort === "cost_asc") {
+      return cost(a) - cost(b) || tieBreak(a, b);
+    }
+    if (sort === "duration_desc") {
+      return duration(b) - duration(a) || tieBreak(a, b);
+    }
+    if (sort === "duration_asc") {
+      return duration(a) - duration(b) || tieBreak(a, b);
+    }
+    if (sort === "published_desc") {
+      return published(b) - published(a) || tieBreak(a, b);
+    }
+    return published(a) - published(b) || tieBreak(a, b);
+  };
+}
+
+/**
+ * Returns one page of recorded runs with all-time spend and invocation
+ * averages for the Runs admin page.
+ */
+export const listRuns = onCall(async (request) => {
+  await requireAdmin(request);
+  const input = RunsPageSchema.parse(request.data ?? {});
+
+  const snapshot = await db.collection("runs").get();
+  const all = snapshot.docs.map((document) => document.data() as RunRecord);
+
+  const costedRuns = all.filter((run) => typeof run.costUsd === "number");
+  const totalCost = costedRuns.reduce(
+    (sum, run) => sum + (run.costUsd ?? 0),
+    0,
+  );
+  const promptTokens = all.reduce(
+    (sum, run) => sum + (run.usage?.promptTokens ?? 0),
+    0,
+  );
+  const completionTokens = all.reduce(
+    (sum, run) => sum + (run.usage?.completionTokens ?? 0),
+    0,
+  );
+  const { invocations, costedInvocations } = invocationSummary(all);
+
+  const needle = input.query.trim().toLowerCase();
+  const filtered = all
+    .filter((run) => {
+      if (!needle) return true;
+      return [
+        run.runId,
+        run.sourceId,
+        run.sourceName,
+        run.execution,
+        run.generatedAt,
+      ].some((value) => String(value ?? "").toLowerCase().includes(needle));
+    })
+    .sort(runComparator(input.sort));
+
+  const totalRuns = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(totalRuns / input.pageSize));
+  const page = Math.min(Math.max(1, input.page), totalPages);
+  const start = (page - 1) * input.pageSize;
+  const runs = filtered.slice(start, start + input.pageSize);
+  const filteredCostUsd = filtered.reduce(
+    (sum, run) => sum + (typeof run.costUsd === "number" ? run.costUsd : 0),
+    0,
+  );
+
+  return {
+    runs,
+    page,
+    pageSize: input.pageSize,
+    totalRuns,
+    totalPages,
+    filteredCostUsd,
+    allTime: {
+      runCount: all.length,
+      costedRunCount: costedRuns.length,
+      costUsd: totalCost,
+      promptTokens,
+      completionTokens,
+      invocations,
+      costedInvocations,
+      avgCostPerRun:
+        costedRuns.length > 0 ? totalCost / costedRuns.length : null,
+      avgCostPerInvocation:
+        costedInvocations > 0 ? totalCost / costedInvocations : null,
+    },
+  };
+});
+
 let tokenCache: { token: string; expiresAt: number } | null = null;
 
 /**
@@ -520,7 +743,7 @@ export const triggerRun = onCall(async (request) => {
 
 const SlotSchema = z.object({
   start: z.string().regex(TIME_PATTERN),
-  end: z.string().regex(TIME_PATTERN),
+  end: z.string().regex(TIME_PATTERN).optional(),
 });
 
 const CreateListingSchema = z.object({
@@ -535,7 +758,7 @@ const CreateListingSchema = z.object({
       z.object({
         date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         start: z.string().regex(TIME_PATTERN),
-        end: z.string().regex(TIME_PATTERN),
+        end: z.string().regex(TIME_PATTERN).optional(),
       }),
       z.object({
         days: z.array(z.enum(WEEKDAY_CODES)).min(1),
@@ -545,7 +768,7 @@ const CreateListingSchema = z.object({
       z.object({
         monthly: z.object({
           start: z.string().regex(TIME_PATTERN),
-          end: z.string().regex(TIME_PATTERN),
+          end: z.string().regex(TIME_PATTERN).optional(),
           nth: z.number().int().min(1).max(5).optional(),
           weekday: z.enum(WEEKDAY_CODES).optional(),
           day: z.number().int().min(1).max(31).optional(),
@@ -613,16 +836,17 @@ async function geocode(postcode: string): Promise<GeoResult | null> {
  * Length of a time range in minutes.
  *
  * @param start `HH:MM`.
- * @param end `HH:MM`.
- * @returns Positive minutes, defaulting to an hour.
+ * @param end `HH:MM`, when known.
+ * @returns Positive minutes, or undefined when the end is missing or unusable.
  */
-function minutesBetween(start: string, end: string): number {
+function minutesBetween(start: string, end?: string): number | undefined {
+  if (!end) return undefined;
   const minutes = (value: string) => {
     const [hours, mins] = value.split(":").map(Number);
     return hours * 60 + mins;
   };
   const duration = minutes(end) - minutes(start);
-  return duration > 0 ? duration : 60;
+  return duration > 0 ? duration : undefined;
 }
 
 /**

@@ -173,16 +173,18 @@ async function resolvePostcode(
  * Length of a slot in minutes.
  *
  * @param slot Start and end times, if known.
- * @returns Duration in minutes, defaulting to an hour.
+ * @returns Duration in minutes, or undefined when the end is unknown.
  */
-function durationOf(slot: { start: string; end: string } | undefined): number {
-  if (!slot) return 60;
+function durationOf(
+  slot: { start: string; end?: string } | undefined,
+): number | undefined {
+  if (!slot?.end) return undefined;
   const minutes = (value: string) => {
     const [hours, mins] = value.split(":").map(Number);
     return hours * 60 + mins;
   };
   const duration = minutes(slot.end) - minutes(slot.start);
-  return duration > 0 ? duration : 60;
+  return duration > 0 ? duration : undefined;
 }
 
 /** The directory stops at four years, so extracted ranges are capped there. */
@@ -219,7 +221,7 @@ function buildListing(
     : monthly && firstSlot
       ? buildMonthlySchedule({
           start: firstSlot.start,
-          end: firstSlot.end,
+          ...(firstSlot.end ? { end: firstSlot.end } : {}),
           ...(monthly.nth ? { nth: monthly.nth } : {}),
           ...(monthly.weekday ? { weekday: monthly.weekday } : {}),
           ...(monthly.day ? { day: monthly.day } : {}),
@@ -341,7 +343,7 @@ async function main(): Promise<void> {
   const source = await loadSource(storeConfig.projectId, options.source);
 
   if (!source) {
-    console.error(`unknown source: ${options.source}`);
+    console.error(`failed: unknown source: ${options.source}`);
     process.exit(EXIT_PERMANENT);
   }
   const startedAt = new Date().toISOString();
@@ -478,6 +480,8 @@ async function main(): Promise<void> {
   // trip the drop guard; a page with rows that yielded nothing still should.
   const nothingListed =
     extraction.records.length === 0 && extraction.skipped.length === 0;
+  const droppedToNothing =
+    nothingListed && (previousRun?.counts.published ?? 0) > 0;
   // Probe runs are deliberately partial, so a small count is expected.
   const anomalous =
     !options.limit &&
@@ -494,6 +498,9 @@ async function main(): Promise<void> {
     sourceId: source.id,
     sourceName: source.name,
     generatedAt: startedAt,
+    ...(process.env.CLOUD_RUN_EXECUTION
+      ? { execution: process.env.CLOUD_RUN_EXECUTION }
+      : {}),
     documentHash: document.sha256,
     added,
     changed,
@@ -561,6 +568,11 @@ async function main(): Promise<void> {
   if (nothingListed) {
     console.log("            nothing listed this run: anomaly check skipped");
   }
+  if (droppedToNothing) {
+    console.log(
+      `            anomaly: nothing listed this run (previous published ${previousRun?.counts.published})`,
+    );
+  }
 
   for (const [reason, count] of Object.entries(reviewReasons)) {
     console.log(`  review    ${count} × ${reason}`);
@@ -582,7 +594,11 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : error);
+  const message = (error instanceof Error ? error.message : String(error))
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 500);
+  console.error(`failed: ${message}`);
   process.exitCode = isPermanent(error) ? EXIT_PERMANENT : 1;
 });
 

@@ -1,9 +1,9 @@
 export interface ExtractedSchedule {
   days: string[];
-  /** Slots shared by every day. */
-  slots?: Array<{ start: string; end: string }>;
+  /** Slots shared by every day; end is absent when the source prints only a start. */
+  slots?: Array<{ start: string; end?: string }>;
   /** Per-day slots when the days differ. */
-  slotsByDay?: Record<string, Array<{ start: string; end: string }>>;
+  slotsByDay?: Record<string, Array<{ start: string; end?: string }>>;
   /** One-off session as wall-clock `yyyy-mm-ddThh:mm`; overrides the recurrence. */
   oneOff?: string;
   /** Monthly rule: nth weekday, or a fixed day of the month. */

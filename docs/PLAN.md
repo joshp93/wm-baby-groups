@@ -1,10 +1,10 @@
 # Implementation plan
 
 Status: **living document.** M0–M5 are shipped (see Progress below); the app is
-live at <https://wm-baby-groups.web.app>. Current focus is **M8 (alerting and
-source cleanup)** and **M6 (coverage for the remaining boroughs)**. This plan
-supersedes the earlier per-source deterministic-scraper design; the recon in
-`docs/RECON.md` is why.
+live at <https://wm-baby-groups.web.app>. Current focus is **M6 coverage review**
+(53 enabled sources across all seven boroughs, awaiting the next run) and
+**M8 source cleanup / evals**. This plan supersedes the earlier per-source
+deterministic-scraper design; the recon in `docs/RECON.md` is why.
 
 - [1. What this is](#1-what-this-is)
 - [2. Decisions](#2-decisions)
@@ -577,12 +577,18 @@ M1 and M2 together are the critical path; everything after is additive.
   **browser agent** (`pipeline/agent-browser.ts`) is the default extractor for
   new sources: Playwright + tool calls (`open_url`, `click_item`, `click_items`,
   `view_image`, `read_page`), hidden-text filtering, lazy-load scrolling,
-  form-control items, link snapshots and safety-guarded external booking-link
-  reading (source first, robots checked, checkout paths blocked, max four
-  external opens, no booking/purchase actions). It runs on DeepSeek
-  `deepseek-flash` at `https://api.deepseek.com/v1`; cost is recorded per run
-  from peak/off-peak token rates. Outstanding: golden-set eval harness and MCP
-  transport.
+  form-control items, link snapshots including result-card header links, Ionic
+  listing cards, embedded timetable/booking-widget frame text (whitespace
+  normalised, frame URLs not directly openable) and safe interaction with
+  booking forms/timetables (tabs, category/age choices, date selectors, "More
+  info"/"Select"/"Tickets") while refusing controls that book, reserve,
+  confirm, pay, check out, register, complete, continue or submit; batched
+  clicks auto-return after navigating detail pages and capture the detail text.
+  Booking links may be opened for missing details (source first, robots checked,
+  checkout/payment/login paths blocked, max four external opens, no personal
+  details, no booking/purchase actions). It runs on DeepSeek `deepseek-flash`
+  at `https://api.deepseek.com/v1`; cost is recorded per run from peak/off-peak
+  token rates. Outstanding: golden-set eval harness and MCP transport.
 - **M2 complete** — `Store` interface with JSON-file and Firestore backends,
   overrides/review preservation, two-miss expiry with restore, per-run diffs,
   snapshot publishing from the store.
@@ -604,29 +610,64 @@ M1 and M2 together are the critical path; everything after is additive.
 - **M5 shipped** — deterministic vocabulary tagging from approved tags in
   `lib/tags.ts` (including `Breastfeeding support`) plus factual tags (Free,
   Booking required, Term time only); evidence-based.
-- **M6 in progress — coverage.** As of 22 Dec 2026: 27 enabled sources (24
-  browser-agent, 1 deterministic Birmingham, 1 agent flyer, 1 specialised
-  New Beginnings); 212 published listings across **4 boroughs** — Birmingham 165,
-  Sandwell 43, Walsall 3, Solihull 1; 26 needs review. Missing **Coventry,
-  Dudley, Wolverhampton**; Walsall/Solihull still thin. Next: source discovery
-  and review-rate coverage per borough.
+- **M6 in progress — all seven boroughs now have dedicated sources.** As of
+  22 Dec 2026: 53 enabled sources (50 browser-agent, 1 deterministic
+  Birmingham, 1 agent flyer, 1 specialised New Beginnings) plus 6 disabled
+  sources documented in the registry. 212 listings were published across
+  **4 boroughs** on the last run — Birmingham 165, Sandwell 43, Walsall 3,
+  Solihull 1; 26 needs review. Dedicated sources added and probed for the five
+  under-covered boroughs: Coventry Family Hubs Stay Together Play Together (9
+  sessions) and Bump, Baby and Beyond / Baby and Me (8), Dudley Family Hubs
+  What's On (18), Wolverhampton Family Hubs Stay & Plays on Eequ (6), Walsall
+  Family Hubs newsletter PDF (65), Solihull Family Hubs monthly timetable PDFs
+  (37), plus additional providers: Baby Sensory
+  Sutton Coldfield/Coventry/Dudley/Solihull/Walsall, Toddler Sense Walsall,
+  Music Bugs Halesowen, Better Dudley Libraries Rhyme Time, Tumble Tots
+  Stourbridge (ClassForKids), Hartbeeps Wolverhampton, Sing & Sign Coventry &
+  Kenilworth, and Walsall Libraries Rhyme Time events. Later additions probed
+  22 Dec: babyballet Halesowen/Kidderminster/Stourbridge/Birmingham West (19
+  records, Dudley/Birmingham venues only) and babyballet Stratford/Knowle/
+  Solihull (10 records, Solihull venues only) via embedded timetable frames;
+  The Bridge House, Stourbridge on Bookaby (5 classes with term and PAYG
+  prices and every weekday slot); NCT Walsall and NCT Wolverhampton (source
+  descriptions copied verbatim from NCT Sutton Coldfield — Walsall currently
+  lists no events; Wolverhampton branch pages yield local support groups);
+  Solihull Spydus libraries events (added by the owner); Wolverhampton
+  Libraries (checks the What's On and Libraries pages, currently adult-only so
+  returns no records, assumes free unless stated). Browser-agent sources can
+  read linked PDFs via `pdfjs-dist`. Blocked and left disabled in the registry:
+  Tots Play x5 (bookthatin.com `robots.txt` disallows `/BookingWidget`) and WIN
+  Playgroups (Cloudflare security verification blocks service pages after the
+  first load, so no postcodes/times can be read). Coventry Rocks remains a dud
+  (directory with no schedules). Next nightly run publishes; then review
+  review-rates per borough.
 - **M7 partial** — public submission form + admin inbox + manual add shipped;
   organiser claims / self-service updates outstanding.
-- **M8 shipped, except alerting.** Pipeline container on Cloud Run Jobs
+- **M8 shipped, including alerting.** Pipeline container on Cloud Run Jobs
   (`wm-baby-groups-pipeline`, 4 GiB/2 vCPU, 5-way concurrency, 60-min timeout,
   `max-retries=1`) runs nightly at **05:00 Europe/London** (off-peak year-round)
   via Cloud Scheduler: ingest → verify → publish to the data bucket. Deterministic
   failures are logged as `failed, not retried` without retrying; transient
-  failures exit non-zero for a retry; per-source >20% drop anomalies are
-  reported. Run cost/duration are stored. Outstanding: Cloud Monitoring alert
-  policy + notification channel, and cleanup of dead/failing sources.
+  failures exit non-zero for a retry; per-source >20% drop anomalies and
+  records-to-none drops are reported. Run cost/duration are stored (plus the
+  Cloud Run execution name on new runs). Alerting wired: email notification
+  channel to the project owner; a log-based alert policy on each run's
+  `WM_ALERT` summary (one notification per flagged run with execution, affected
+  sources and reasons, no recovery email), plus failed Cloud Run job execution
+  alerts. The admin Runs page (`/admin/runs`) lists all runs paginated at 30,
+  grouped by date, with all-time spend, average cost per source run and per
+  all-runs invocation, text search and ordering. Outstanding: review/cleanup
+  of dead or noisy sources and golden-set evals.
 - **M9 not started** — SEO per-listing pages, ICS export, accessibility,
   privacy notice/DPIA/ICO registration, retention/takedown jobs.
 - **M10 not started** — baby-friendly places layer.
 
 Other shipped details worth remembering: `schedule.slots` / `slotsByDay` and
-monthly recurrence (`FREQ=MONTHLY;BYDAY=2FR` / `BYMONTHDAY=N`); day/time
-consolidation; 48-month age cap; `bookingUrl` accepts URLs or free text such as
+monthly recurrence (`FREQ=MONTHLY;BYDAY=2FR` / `BYMONTHDAY=N`); slots and
+`durationMins` may omit the end when a source prints only a start time (UI and
+KML then show just the start); contextual title rules for thin row labels
+(“Sing & Sign Babes”, “Baby Sensory 1.30 Class”); day/time consolidation;
+48-month age cap; `bookingUrl` accepts URLs or free text such as
 “Pay on arrival”; address autocomplete is proxied through `geocodeAddress`
 (Photon + Nominatim fallback) to avoid CORS, with postcodes.io for postcodes;
 map detail popup scrolls within viewport; Recent runs totals show estimated

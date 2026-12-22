@@ -115,8 +115,16 @@ function toDraft(listing: Listing, sourceId = ""): Draft {
 
   const defaultSlot = (() => {
     if (!listing.schedule) return [{ start: "", end: "" }];
-    if (listing.schedule.slots?.length) return listing.schedule.slots;
+    if (listing.schedule.slots?.length) {
+      return listing.schedule.slots.map((slot) => ({
+        start: slot.start,
+        end: slot.end ?? "",
+      }));
+    }
     const start = listing.schedule.dtstart.slice(11, 16);
+    if (listing.schedule.durationMins === undefined) {
+      return [{ start, end: "" }];
+    }
     const [hours, minutes] = start.split(":").map(Number);
     const total = hours * 60 + minutes + listing.schedule.durationMins;
     const end = `${String(Math.floor(total / 60) % 24).padStart(2, "0")}:${String(
@@ -127,11 +135,14 @@ function toDraft(listing: Listing, sourceId = ""): Draft {
 
   const sourceSlots = (listing.schedule?.slotsByDay ?? {}) as Record<
     string,
-    Array<{ start: string; end: string }>
+    Array<{ start: string; end?: string }>
   >;
   const slotsByDay: Record<string, Array<{ start: string; end: string }>> = {};
   for (const day of days) {
-    slotsByDay[day] = sourceSlots[day] ?? [...defaultSlot];
+    const source = sourceSlots[day];
+    slotsByDay[day] = source
+      ? source.map((slot) => ({ start: slot.start, end: slot.end ?? "" }))
+      : [...defaultSlot];
   }
 
   return {
@@ -172,7 +183,7 @@ function toDraft(listing: Listing, sourceId = ""): Draft {
  */
 function fromDraft(listing: Listing, draft: Draft): Listing {
   const usableDays = draft.days.filter((day) =>
-    (draft.slotsByDay[day] ?? []).some((slot) => slot.start && slot.end),
+    (draft.slotsByDay[day] ?? []).some((slot) => Boolean(slot.start)),
   );
 
   const monthlySchedule = (() => {
@@ -1019,8 +1030,11 @@ function AdminPageContent() {
                           className="rounded border border-stone-200 px-2 py-1"
                         />
                       </label>
-                      <label className="flex items-center gap-1">
-                        End
+                      <label
+                        className="flex items-center gap-1"
+                        title="Leave blank when the source gives no end time"
+                      >
+                        End (optional)
                         <input
                           type="time"
                           value={draft.monthly.end}
@@ -1140,8 +1154,11 @@ function AdminPageContent() {
                                   className="rounded border border-stone-200 px-2 py-1"
                                 />
                               </label>
-                              <label className="flex items-center gap-1">
-                                End
+                              <label
+                                className="flex items-center gap-1"
+                                title="Leave blank when the source gives no end time"
+                              >
+                                End (optional)
                                 <input
                                   type="time"
                                   value={slot.end}

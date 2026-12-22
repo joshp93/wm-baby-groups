@@ -12,7 +12,7 @@ const DAY_NUMBER: Record<string, number> = {
 
 interface Slot {
   start: string;
-  end: string;
+  end?: string;
 }
 
 /**
@@ -55,9 +55,13 @@ function validSlots(slots: Slot[]): Slot[] | null {
 
   for (const slot of slots) {
     const start = minutesOf(slot.start);
-    const end = minutesOf(slot.end);
-    if (start === null || end === null || end <= start) return null;
-    result.push({ start: slot.start, end: slot.end });
+    if (start === null) return null;
+    const end = slot.end ? minutesOf(slot.end) : null;
+    result.push(
+      end !== null && end > start
+        ? { start: slot.start, end: slot.end }
+        : { start: slot.start },
+    );
   }
 
   if (result.length === 0) return null;
@@ -96,7 +100,12 @@ export function buildSchedule(
   }
 
   const first = perDay[days[0]][0];
-  const durationMins = (minutesOf(first.end) ?? 0) - (minutesOf(first.start) ?? 0);
+  const firstStart = minutesOf(first.start);
+  const firstEnd = first.end ? minutesOf(first.end) : null;
+  const durationMins =
+    firstStart !== null && firstEnd !== null && firstEnd > firstStart
+      ? firstEnd - firstStart
+      : undefined;
 
   const today = new Date(
     Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate()),
@@ -104,7 +113,7 @@ export function buildSchedule(
   const target = DAY_NUMBER[days[0]];
   const delta = (target - today.getUTCDay() + 7) % 7;
   const startDate = new Date(today.getTime() + delta * 86_400_000);
-  const startMinutes = minutesOf(first.start) ?? 0;
+  const startMinutes = firstStart ?? 0;
   startDate.setUTCHours(
     Math.floor(startMinutes / 60),
     startMinutes % 60,
@@ -119,7 +128,7 @@ export function buildSchedule(
     kind: "recurring",
     rrule: `FREQ=WEEKLY;BYDAY=${days.join(",")}`,
     dtstart: toDtstart(startDate),
-    durationMins,
+    ...(durationMins !== undefined ? { durationMins } : {}),
     timezone: "Europe/London",
     ...(input.termTimeOnly ? { termTimeOnly: true } : {}),
     ...(uniform
@@ -134,24 +143,27 @@ export function buildSchedule(
  * Builds a one-off session from an explicit date and time.
  *
  * @param dtstart Wall-clock start, `yyyy-mm-ddThh:mm`.
- * @param durationMins Session length in minutes.
+ * @param durationMins Session length in minutes, or undefined when unknown.
  * @returns A one-off schedule.
  */
 export function buildOneOffSchedule(
   dtstart: string,
-  durationMins: number,
+  durationMins?: number | null,
 ): Schedule {
   return {
     kind: "oneoff",
     dtstart,
-    durationMins: Math.max(1, Math.round(durationMins)),
+    ...(durationMins && durationMins > 0
+      ? { durationMins: Math.max(1, Math.round(durationMins)) }
+      : {}),
     timezone: "Europe/London",
   };
 }
 
 export interface MonthlyInput {
   start: string;
-  end: string;
+  /** Omitted when the source gives no end time or duration. */
+  end?: string;
   /** 1–5 when the session is the nth weekday of the month. */
   nth?: number;
   /** Weekday code used with `nth`. */
@@ -216,10 +228,8 @@ export function buildMonthlySchedule(
   from: Date = new Date(),
 ): Schedule | null {
   const startMinutes = minutesOf(input.start);
-  const endMinutes = minutesOf(input.end);
-  if (startMinutes === null || endMinutes === null || endMinutes <= startMinutes) {
-    return null;
-  }
+  if (startMinutes === null) return null;
+  const endMinutes = input.end ? minutesOf(input.end) : null;
   if (!input.weekday && !input.day) return null;
   if (input.weekday && !(input.weekday in DAY_NUMBER)) return null;
 
@@ -229,12 +239,16 @@ export function buildMonthlySchedule(
   const rrule = input.weekday
     ? `FREQ=MONTHLY;BYDAY=${input.nth ?? 1}${input.weekday}`
     : `FREQ=MONTHLY;BYMONTHDAY=${input.day}`;
+  const durationMins =
+    endMinutes !== null && endMinutes > startMinutes
+      ? endMinutes - startMinutes
+      : undefined;
 
   return {
     kind: "recurring",
     rrule,
     dtstart: toDtstart(start),
-    durationMins: endMinutes - startMinutes,
+    ...(durationMins !== undefined ? { durationMins } : {}),
     timezone: "Europe/London",
     ...(input.termTimeOnly ? { termTimeOnly: true } : {}),
   };

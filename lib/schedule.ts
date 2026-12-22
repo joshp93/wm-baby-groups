@@ -5,7 +5,8 @@ const MAX_SESSIONS_PER_LISTING = 60;
 
 export interface ExpandedSession {
   start: Date;
-  end: Date;
+  /** Null when the source prints only a start time. */
+  end: Date | null;
 }
 
 /**
@@ -74,21 +75,25 @@ function timesOf(
   schedule: Schedule,
   start: Date,
   dayCode: string,
-): Array<{ start: string; end: string }> {
+): Array<{ start: string; end?: string }> {
   if (schedule.slotsByDay) {
-    const byDay: Record<string, Array<{ start: string; end: string }>> =
+    const byDay: Record<string, Array<{ start: string; end?: string }>> =
       schedule.slotsByDay;
     return byDay[dayCode] ?? [];
   }
   if (schedule.slots?.length) return schedule.slots;
 
   const startMinutes = start.getUTCHours() * 60 + start.getUTCMinutes();
-  const endMinutes = startMinutes + schedule.durationMins;
   const format = (minutes: number) =>
     `${String(Math.floor(minutes / 60) % 24).padStart(2, "0")}:${String(
       minutes % 60,
     ).padStart(2, "0")}`;
 
+  if (schedule.durationMins === undefined) {
+    return [{ start: format(startMinutes) }];
+  }
+
+  const endMinutes = startMinutes + schedule.durationMins;
   return [{ start: format(startMinutes), end: format(endMinutes) }];
 }
 
@@ -111,11 +116,10 @@ export function expandSchedule(
     const dayCode = DAY_CODES[day.getUTCDay()];
     const slots = timesOf(schedule, start, dayCode);
 
-    return slots.flatMap((slot) => {
+    return slots.flatMap((slot): ExpandedSession[] => {
       const slotStart = new Date(day.getTime());
       const startMinutes = minutesOf(slot.start);
-      const endMinutes = minutesOf(slot.end);
-      if (startMinutes === null || endMinutes === null) return [];
+      if (startMinutes === null) return [];
 
       slotStart.setUTCHours(
         Math.floor(startMinutes / 60),
@@ -123,6 +127,10 @@ export function expandSchedule(
         0,
         0,
       );
+
+      if (!slot.end) return [{ start: slotStart, end: null }];
+      const endMinutes = minutesOf(slot.end);
+      if (endMinutes === null) return [{ start: slotStart, end: null }];
 
       const slotEnd = new Date(slotStart.getTime());
       slotEnd.setUTCHours(Math.floor(endMinutes / 60), endMinutes % 60, 0, 0);
@@ -192,12 +200,14 @@ function ordinalSuffix(value: number): string {
  */
 export function describeSchedule(schedule: Schedule): string {
   const start = toWallClockDate(schedule.dtstart);
+  const slotText = (slot: { start: string; end?: string }) =>
+    slot.end ? `${slot.start}–${slot.end}` : slot.start;
 
   if (schedule.slotsByDay) {
     const parts = Object.entries(schedule.slotsByDay).map(
       ([day, slots]) =>
         `${SHORT_DAYS[day] ?? day} ${slots
-          .map((slot) => `${slot.start}–${slot.end}`)
+          .map((slot) => slotText(slot))
           .join(" and ")}`,
     );
 
@@ -207,7 +217,7 @@ export function describeSchedule(schedule: Schedule): string {
   }
 
   const times = timesOf(schedule, start, "MO")
-    .map((slot) => `${slot.start}–${slot.end}`)
+    .map((slot) => slotText(slot))
     .join(" and ");
 
   if (schedule.kind === "oneoff") {

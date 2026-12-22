@@ -59,7 +59,7 @@ function dayCodeOf(date: string): string | null {
 
 interface Slot {
   start: string;
-  end: string;
+  end?: string;
 }
 
 type DaySlots = Record<string, Slot[]>;
@@ -80,7 +80,7 @@ function toDaySlots(
   schedule: ExtractedSchedule,
 ): { kind: "weekly" | "oneoff"; days: DaySlots } | null {
   const valid = (slots: Slot[] | undefined) =>
-    (slots ?? []).filter((slot) => slot.start && slot.end);
+    (slots ?? []).filter((slot) => Boolean(slot.start));
 
   if (schedule.monthly || schedule.oneOff) {
     if (!schedule.oneOff) return null;
@@ -134,7 +134,11 @@ function groupKey(base: string, record: ExtractedRecord): string {
 function cleanSlots(slots: Slot[]): Slot[] {
   const seen = new Map<string, Slot>();
   for (const slot of slots) {
-    if (slot.start && slot.end) seen.set(`${slot.start}-${slot.end}`, slot);
+    if (!slot.start) continue;
+    const existing = seen.get(slot.start);
+    if (!existing || (!existing.end && slot.end)) {
+      seen.set(slot.start, slot);
+    }
   }
   return [...seen.values()].sort((a, b) => a.start.localeCompare(b.start));
 }

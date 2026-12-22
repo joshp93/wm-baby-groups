@@ -36,6 +36,8 @@ export interface RunDiff {
   sourceId: string;
   sourceName: string;
   generatedAt: string;
+  /** Cloud Run job execution name, when run as part of a job. */
+  execution?: string;
   documentHash: string;
   added: string[];
   changed: Array<{ id: string; fields: string[] }>;

@@ -16,7 +16,8 @@ export type {
 export interface Occurrence {
   listing: Listing;
   start: Date;
-  end: Date;
+  /** Null when the source prints only a start time. */
+  end: Date | null;
 }
 
 export interface LocationFilter {

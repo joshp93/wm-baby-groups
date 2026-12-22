@@ -71,14 +71,16 @@ export function formatTime(date: Date): string {
 }
 
 /**
- * Formats a session's start and end times.
+ * Formats a session's start and end times, or just the start when the end is
+ * unknown.
  *
  * @param start Wall-clock start.
- * @param end Wall-clock end.
- * @returns A range, e.g. `10:00–10:45`.
+ * @param end Wall-clock end, or null when unknown.
+ * @returns A range such as `10:00–10:45`, or `10:00` on its own.
  */
-export function formatTimeRange(start: Date, end: Date): string {
-  return `${timeFormatter.format(start)}–${timeFormatter.format(end)}`;
+export function formatTimeRange(start: Date, end: Date | null): string {
+  const startText = timeFormatter.format(start);
+  return end ? `${startText}–${timeFormatter.format(end)}` : startText;
 }
 
 /**

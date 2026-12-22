@@ -120,6 +120,49 @@ test("maps a monthly rule onto the schedule model", () => {
   });
 });
 
+test("drops a null end time so a start-only slot stays start-only", () => {
+  const records = parseAgentRecords(
+    JSON.stringify({
+      records: [
+        {
+          title: "Sing & Sign Stage One",
+          venueName: "Quaker Meeting House",
+          postcode: "B30 1JB",
+          schedule: {
+            days: ["TH"],
+            slots: [{ start: "11:00", end: null }],
+          },
+        },
+      ],
+    }),
+  );
+
+  assert.deepEqual(records[0].schedule?.slots, [{ start: "11:00" }]);
+});
+
+test("fills missing days from slotsByDay keys", () => {
+  const records = parseAgentRecords(
+    JSON.stringify({
+      records: [
+        {
+          title: "babyballet Tinies",
+          venueName: "WDA Dance Studio",
+          postcode: "B93 0HT",
+          schedule: {
+            days: [],
+            slotsByDay: {
+              MO: [{ start: "09:30", end: "10:05" }],
+              FR: [{ start: "09:30", end: "10:05" }],
+            },
+          },
+        },
+      ],
+    }),
+  );
+
+  assert.deepEqual(records[0].schedule?.days, ["MO", "FR"]);
+});
+
 test("marks invalid agent output as a permanent failure", () => {
   for (const content of ["not json", '{"records":[{"title":1}]}']) {
     try {

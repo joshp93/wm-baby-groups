@@ -1,4 +1,4 @@
-import { chromium, type Browser, type Page } from "playwright-core";
+import { chromium, type Browser, type Frame, type Page } from "playwright-core";
 import sharp from "sharp";
 import {
   agentConfigFromEnv,
@@ -9,12 +9,14 @@ import {
 } from "./agent";
 import type { ExtractionResult, TokenUsage } from "./extract/types";
 import { isPermanent, permanent } from "./errors";
+import { extractPdfText } from "./pdf";
 import { RECORD_CONTRACT } from "./prompt";
 import { loadRobots, type RobotsRules } from "./robots";
 
 /** One model round trip per step, tools included. */
 const MAX_STEPS = 24;
 const MAX_PAGE_CHARS = 24_000;
+const MAX_PDF_CHARS = 50_000;
 const MAX_TOOL_CHARS = 64_000;
 const MAX_DETAIL_CHARS = 8_000;
 const MAX_BATCH_ITEMS = 30;
@@ -23,6 +25,10 @@ const CLICK_WAIT_MS = 700;
 const MAX_EXTERNAL_OPENS = 4;
 const EXTERNAL_BLOCKED_PATH =
   /\/(checkout|basket|cart|payment|payments|order|orders|register|signup|sign-in|signin|login|account)(\/|$)/i;
+const BOOKING_COMMIT_PATTERN =
+  /^(book(\s+(now|here|online|today|a\s+(class|place|session|space|trial)|your\s+place|my\s+place|drop[- ]?in))?(\s*[-–—:]\s*.*)?|reserve(\s+(now|a\s+place|a\s+spot|a\s+space|your\s+place|my\s+place|a\s+session|a\s+class))?(\s*[-–—:]\s*.*)?|register(\s+.*)?|confirm(\s+.*)?|complete(\s+.*)?|pay(\s+.*)?|buy(\s+.*)?|purchase(\s+.*)?|get\s+tickets?(\s+.*)?|check\s*out(\s+.*)?|checkout(\s+.*)?|submit(\s+.*)?|place\s+(a\s+|your\s+)?booking.*|continue(\s+.*)?|proceed(\s+.*)?)$/i;
+const SKIP_FRAME_PATTERN =
+  /recaptcha|youtube\.com|googletagmanager|doubleclick|stripe\.com|facebook\.com|instagram\.com/i;
 
 interface ToolState {
   /** External URLs seen in snapshots; only these can be opened. */
@@ -40,13 +46,11 @@ const USER_AGENT =
  * rows, cards, list entries and links that are not already inside a card.
  */
 const ITEM_SELECTOR =
-  'table tbody tr, [role="row"], article, main li, main a[href]';
+  'table tbody tr, [role="row"], article, main li, main a[href], ion-item[tabindex], [role="link"], [role="option"], [class*="result"] a[href], [class*="card"] a[href]';
 
 /** Controls that reveal hidden page content, e.g. "Read More". */
 const EXPAND_PATTERN =
   "^(read more|show more|view more|see more|load more|show details|view details|more details|full details)\\b";
-
-const EXPAND_CONTROL_PATTERN = new RegExp(EXPAND_PATTERN, "i");
 
 const TOOLS = [
   {
@@ -69,7 +73,7 @@ const TOOLS = [
     function: {
       name: "click_item",
       description:
-        "Click one of the numbered items returned by open_url or read_page, such as a table row that opens a detail panel. Returns only the text that appeared, not the whole page.",
+        "Click one of the numbered items returned by open_url or read_page, such as a table row, listing card, tab or button. Returns the text that appeared, or the new page's text when the click navigates. Controls that would start or complete a booking are refused.",
       parameters: {
         type: "object",
         properties: {
@@ -84,7 +88,7 @@ const TOOLS = [
     function: {
       name: "click_items",
       description:
-        "Click several numbered items in one call and return the text each one revealed. Prefer this over repeated click_item calls when reading a list of sessions.",
+        "Click several numbered items in one call and return the text each one revealed. Prefer this over repeated click_item calls when reading a list of sessions. If a click opens a new page, that page's text is captured and the browser returns to the list before the next item.",
       parameters: {
         type: "object",
         properties: {
@@ -182,15 +186,16 @@ function systemPrompt(): string {
     "",
     "How to work:",
     "- Start by calling open_url on the source URL.",
-    "- The result lists numbered items. If details are behind items (table rows, cards), call click_items with all the indices you need, or click_item for a single one. Each returns only the text that appeared for that item, so a batch is much cheaper than one call per item.",
-    "- Buttons, radio options and submit controls are listed as clickable items too; use them when a page asks you to choose a class or age tab or press a button to see availability. Click one such control at a time with click_item, then read_page: selecting a tab or button can reload the page.",
+    "- The result lists numbered items. If details are behind items that expand or open in place (table rows, cards, accordions), call click_items with all the indices you need, or click_item for a single one. Each returns only the text that appeared for that item, so a batch is much cheaper than one call per item. If an item opens a new page (for example a listing card), click_items captures that page's text and returns to the list; a single click_item leaves you on the new page so you can read_page there, and you can return with open_url on the source URL.",
+    "- Buttons, radio options, tabs, date selectors and submit controls are listed as clickable items too; use them when a page asks you to choose a class, category, age tab or date, press 'More info'/'Show details' or switch a timetable view. Click one such control at a time with click_item, then read_page: selecting a tab or button can reload the page.",
+    "- Page snapshots include the text of embedded frames (timetables and booking widgets) under headings like 'Embedded content from <url>:'. Read those sections as part of the page; do not open the frame URL itself unless it appears in the links list.",
     "- The snapshot also lists the page's links with their URLs, including links to other sites such as Eventbrite. Open same-site links directly with open_url when they lead to venue details, an info page or a timetable instead of guessing URL paths; never guess URL paths.",
-    "- Get details from the source pages first. If a session's price, age range, dates or other printed details are missing from the source, you may open its booking link from the links list with open_url to read them. Never complete a booking or purchase: do not enter personal details, and never click Book, Buy, Get tickets, Pay, Checkout, Register, Reserve, Continue, Confirm or Complete or anything that could start a booking. Stop and return what you have if a control might start a booking. External pages still obey robots.txt and only links listed in snapshots can be opened.",
+    "- Prioritise getting details from the source page first, including embedded timetable or booking widgets. If a session's price, age range, dates or other printed details are missing, you may open its booking link from the links list with open_url, or safely use controls on the booking page (tabs, date selectors, 'More info', 'Select', 'Tickets') to read them. Never complete a booking or purchase: do not enter personal details, and never click a control that would book, reserve, confirm, pay, buy, check out, register, complete, continue or submit. The tool refuses those controls. Stop and return what you have if a control might start a booking. External pages still obey robots.txt and only links listed in snapshots can be opened.",
     "- If several items are the same group on different days (headings that differ only by weekday), record them as ONE session with all those days and times, not one record per day.",
     "- If part of the page is hidden behind a 'Read more' / 'Show more' control, that control is listed as an item: click it and use the text it reveals.",
     "- Pages may print details only in images (posters, flyers, timetables). The snapshot lists visible images; call view_image with an index to look at one and read its text.",
     "- A poster or flyer image beside a session heading belongs to that session: take its day, time, age range and price from the image when the page text lacks them or disagrees, and put the poster wording in evidence.",
-    "- If the result says the page text was truncated, open_url or read_page gives the first part only; call read_page after interacting if the details you still need were further down the page.",
+    "- If the result says the page text was truncated, open_url or read_page gives the first part only; call read_page after interacting if the details you still need were further down the page. If you still cannot reach them, follow a 'Show more'/'Load more' control or open a more specific page from the links list.",
     "- You may open other pages on the same site when the source description says the data is spread across pages, or to find a venue's address.",
     "- Only record what the pages actually print. Never invent a venue, time, date, postcode or price.",
     "- If a detail cannot be read, still return the record with needsReview true and a reason.",
@@ -259,6 +264,60 @@ async function pageText(page: Page): Promise<string> {
   });
 
   return raw.replace(/\n{3,}/g, "\n\n");
+}
+
+/**
+ * Reads the visible text of one embedded frame, skipping banners and scripts.
+ *
+ * @param frame Child frame on the page.
+ * @returns Frame text, or an empty string when it has no readable content.
+ */
+async function readFrameText(frame: Frame): Promise<string> {
+  try {
+    const url = frame.url();
+    if (!/^https?:/i.test(url) || SKIP_FRAME_PATTERN.test(url)) return "";
+
+    const raw = await frame.evaluate(() => {
+      const removable = Array.from(
+        document.querySelectorAll("style, script, noscript, link, .buorg, #buorg, [id^='buorg']"),
+      );
+      const places = removable.map((element) => ({
+        element,
+        parent: element.parentNode,
+      }));
+      for (const { element } of places) element.remove();
+      const text = document.body?.innerText ?? "";
+      for (const { element, parent } of places) parent?.appendChild(element);
+      return text;
+    });
+
+    return raw
+      .replace(/[ \t]+/g, " ")
+      .replace(/ *\n */g, "\n")
+      .replace(/\n+/g, "\n")
+      .trim();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Collects the readable text of every embedded frame on the page.
+ *
+ * @param page Playwright page.
+ * @returns Labelled sections, one per frame that carries content.
+ */
+async function embeddedFrameText(page: Page): Promise<string> {
+  const sections: string[] = [];
+
+  for (const frame of page.frames()) {
+    if (frame === page.mainFrame()) continue;
+    const text = await readFrameText(frame);
+    if (!text) continue;
+    sections.push(`Embedded content from ${frame.url()}:\n${text}`);
+  }
+
+  return sections.join("\n\n");
 }
 
 /**
@@ -466,6 +525,61 @@ async function listImages(
 }
 
 /**
+ * Fetches a PDF URL and converts it to plain text.
+ *
+ * @param url Absolute PDF URL.
+ * @returns Extracted text, or null when the URL cannot be read as a PDF.
+ */
+async function fetchPdfText(url: string): Promise<string | null> {
+  try {
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(30_000),
+      headers: { "user-agent": USER_AGENT },
+    });
+    if (!response.ok) return null;
+    const contentType = response.headers.get("content-type") ?? "";
+    if (
+      !/pdf/i.test(contentType) &&
+      !/\.pdf$/i.test(new URL(url).pathname)
+    ) {
+      return null;
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.byteLength > 25 * 1024 * 1024) return null;
+    return await extractPdfText(new Uint8Array(bytes));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Builds a synthetic page snapshot from a PDF's text.
+ *
+ * @param url PDF URL.
+ * @param text Extracted text.
+ * @returns Snapshot the model can read like a normal page.
+ */
+function pdfSnapshot(url: string, text: string): PageSnapshot {
+  const normalized = text.trim();
+  let title = "PDF document";
+  try {
+    const pathname = new URL(url).pathname;
+    title = decodeURIComponent(pathname.split("/").pop() || title);
+  } catch {
+    // Keep the fallback title.
+  }
+  return {
+    url,
+    title,
+    text: normalized.slice(0, MAX_PDF_CHARS),
+    items: [],
+    images: [],
+    links: [],
+    truncated: normalized.length > MAX_PDF_CHARS,
+  };
+}
+
+/**
  * Lists visible links on the page, including external booking pages.
  *
  * Links in table rows or article cards come first, and labels carry card
@@ -480,16 +594,27 @@ async function collectLinks(
   return await page.evaluate(() => {
     const seen = new Set<string>();
     const out: Array<{ label: string; url: string }> = [];
+    const cardSelector =
+      "tr, article, [class*='result'], [class*='card'], [class*='listing'], [class*='hit']";
     const all = Array.from(document.querySelectorAll("a[href]")).filter(
-      (anchor) =>
-        !/^#/.test(anchor.getAttribute("href") ?? "") &&
-        Boolean((anchor as HTMLElement).offsetParent) &&
-        !anchor.closest(
-          "header, footer, nav, [role='banner'], [role='navigation'], [role='contentinfo']",
-        ),
+      (anchor) => {
+        if (
+          /^#/.test(anchor.getAttribute("href") ?? "") ||
+          !(anchor as HTMLElement).offsetParent
+        ) {
+          return false;
+        }
+        if (
+          anchor.closest("footer, nav, [role='navigation'], [role='contentinfo']")
+        ) {
+          return false;
+        }
+        const pageHeader = anchor.closest("header, [role='banner']");
+        return !pageHeader || Boolean(pageHeader.closest(cardSelector));
+      },
     );
     const inCards = all.filter((anchor) =>
-      Boolean(anchor.closest("tr, article")),
+      Boolean(anchor.closest(cardSelector)),
     );
     const ordered = [
       ...inCards,
@@ -540,14 +665,16 @@ async function collectLinks(
 }
 
 /**
- * Summarises the visible page for the model.
+ * Summarises the visible page for the model, including embedded frame content.
  *
  * @param page Playwright page.
  * @returns URL, title, capped text, clickable items, visible images and links.
  */
 async function snapshot(page: Page): Promise<PageSnapshot> {
   const title = await page.title();
-  const trimmed = await pageText(page);
+  const mainText = await pageText(page);
+  const frames = await embeddedFrameText(page);
+  const trimmed = frames ? `${mainText}\n\n${frames}` : mainText;
 
   return {
     url: page.url(),
@@ -565,6 +692,8 @@ interface ClickOutcome {
   label?: string;
   details?: string;
   changed?: boolean;
+  navigated?: boolean;
+  url?: string;
   error?: string;
 }
 
@@ -647,8 +776,12 @@ async function clickItems(
 ): Promise<unknown> {
   const ordered = [...new Set(indices)].sort((a, b) => b - a);
   const clicked: ClickOutcome[] = [];
+  const startUrl = page.url();
+  let returnFailed = false;
 
-  for (const index of ordered) {
+  for (let position = 0; position < ordered.length; position += 1) {
+    const index = ordered[position];
+    const hasMore = position < ordered.length - 1;
     await collectItems(page);
     const item = page.locator(`[data-wm-item="${index}"]`).first();
     if ((await item.count()) === 0) {
@@ -659,11 +792,22 @@ async function clickItems(
     const label = (
       (await item.innerText().catch(() => "")) ||
       (await item.getAttribute("value").catch(() => "")) ||
+      (await item.getAttribute("aria-label").catch(() => "")) ||
       ""
     )
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 100);
+
+    if (BOOKING_COMMIT_PATTERN.test(label)) {
+      clicked.push({
+        index,
+        label,
+        error: "that control could start or complete a booking; not clicking it",
+        changed: false,
+      });
+      continue;
+    }
     const link = await item
       .evaluate((element) => {
         const anchor = element.closest("a");
@@ -675,25 +819,22 @@ async function clickItems(
     let blocked: string | null = null;
 
     if (pageOrigin !== sourceOrigin) {
-      if (!EXPAND_CONTROL_PATTERN.test(label)) {
-        if (link) {
-          try {
-            const target = new URL(link);
-            if (target.origin !== pageOrigin) {
-              blocked = "external pages are read-only; only details on this page can be read";
-            } else if (EXTERNAL_BLOCKED_PATH.test(target.pathname)) {
-              blocked = "that link may start a booking flow; not following it";
-            } else {
-              const targetRules = await rulesForOrigin(target.origin, state);
-              if (!targetRules.canFetch(`${target.pathname}${target.search}`)) {
-                blocked = `robots.txt disallows ${target.pathname}`;
-              }
+      if (link) {
+        try {
+          const target = new URL(link);
+          if (target.origin !== pageOrigin) {
+            blocked =
+              "use open_url with a listed URL to open another site; clicks stay on this page";
+          } else if (EXTERNAL_BLOCKED_PATH.test(target.pathname)) {
+            blocked = "that link may start a booking or account flow; not following it";
+          } else {
+            const targetRules = await rulesForOrigin(target.origin, state);
+            if (!targetRules.canFetch(`${target.pathname}${target.search}`)) {
+              blocked = `robots.txt disallows ${target.pathname}`;
             }
-          } catch {
-            blocked = "that link is not a valid URL";
           }
-        } else {
-          blocked = "external pages are read-only; only expandable details can be clicked";
+        } catch {
+          blocked = "that link is not a valid URL";
         }
       }
     } else if (link) {
@@ -715,6 +856,7 @@ async function clickItems(
       continue;
     }
 
+    const beforeUrl = page.url();
     const before = await pageText(page);
 
     try {
@@ -724,11 +866,43 @@ async function clickItems(
       await item.click({ timeout: 4_000 }).catch(() => {});
     }
 
+    await page.waitForLoadState("domcontentloaded", { timeout: 3_000 }).catch(() => {});
     const after = await waitForTextChange(page, before);
-    const panel = await visiblePanelText(page);
-    const details = (panel || textDelta(before, after)).slice(0, MAX_DETAIL_CHARS);
+    const afterUrl = page.url();
+    const navigated = linkKey(afterUrl) !== linkKey(beforeUrl);
 
-    clicked.push({ index, label, details, changed: details.length > 0 });
+    if (navigated) {
+      await page.waitForLoadState("networkidle", { timeout: 4_000 }).catch(() => {});
+      await scrollThroughPage(page);
+      await page.waitForTimeout(CLICK_WAIT_MS);
+    }
+
+    const settled = navigated ? await pageText(page) : after;
+    const panel = navigated ? "" : await visiblePanelText(page);
+    const details = (navigated ? settled : panel || textDelta(before, after)).slice(
+      0,
+      MAX_DETAIL_CHARS,
+    );
+
+    clicked.push({
+      index,
+      label,
+      ...(navigated ? { navigated: true, url: afterUrl } : {}),
+      details,
+      changed: details.length > 0,
+    });
+
+    if (navigated && (hasMore || ordered.length > 1)) {
+      await page
+        .goBack({ waitUntil: "domcontentloaded", timeout: 10_000 })
+        .catch(() => {});
+      await page.waitForLoadState("networkidle", { timeout: 4_000 }).catch(() => {});
+      await page.waitForTimeout(CLICK_WAIT_MS);
+      if (linkKey(page.url()) !== linkKey(startUrl)) {
+        returnFailed = true;
+        break;
+      }
+    }
   }
 
   clicked.sort((a, b) => a.index - b.index);
@@ -739,6 +913,11 @@ async function clickItems(
     clicked,
     items: current.items,
     links: current.links,
+    ...(returnFailed
+      ? {
+          note: "The browser could not return to the list after a click; re-open the source page before reading more items.",
+        }
+      : {}),
   };
 }
 
@@ -1097,6 +1276,19 @@ async function runTool(
           return { error: `robots.txt disallows ${url.pathname}` };
         }
       } else {
+        const embeddedFrame = page
+          .frames()
+          .some(
+            (frame) =>
+              frame !== page.mainFrame() &&
+              linkKey(frame.url()) === linkKey(url.href),
+          );
+        if (embeddedFrame) {
+          return {
+            error:
+              "that URL is an embedded frame whose content is already included in the page snapshot; do not open frame URLs",
+          };
+        }
         if (!state.discoveredLinks.has(linkKey(url.href))) {
           return {
             error:
@@ -1121,7 +1313,27 @@ async function runTool(
         state.externalOpens += 1;
       }
 
-      await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 45_000 });
+      if (/\.pdf$/i.test(url.pathname)) {
+        const text = await fetchPdfText(url.href);
+        if (text === null) return { error: "could not read PDF text" };
+        const current = pdfSnapshot(url.href, text);
+        rememberLinks(state, current);
+        return current;
+      }
+
+      const response = await page.goto(url.href, {
+        waitUntil: "domcontentloaded",
+        timeout: 45_000,
+      });
+      const contentType = response?.headers()["content-type"] ?? "";
+      if (/application\/pdf/i.test(contentType)) {
+        const text = await fetchPdfText(url.href);
+        if (text !== null) {
+          const current = pdfSnapshot(url.href, text);
+          rememberLinks(state, current);
+          return current;
+        }
+      }
       await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
       await scrollThroughPage(page);
       await page.waitForLoadState("networkidle", { timeout: 3_000 }).catch(() => {});

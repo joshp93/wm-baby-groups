@@ -2,11 +2,12 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 /** Admin screens that share the header. */
-export type AdminView = "queue" | "sources" | "new";
+export type AdminView = "queue" | "sources" | "new" | "runs";
 
 const SECTIONS: Array<{ view: AdminView; href: string; label: string }> = [
   { view: "queue", href: "/admin", label: "Listings" },
   { view: "sources", href: "/admin/sources", label: "Sources" },
+  { view: "runs", href: "/admin/runs", label: "Runs" },
 ];
 
 interface AdminHeaderProps {
