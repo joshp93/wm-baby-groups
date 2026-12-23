@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { listingMatchesDay, matchesFilters } from "./listings";
+import {
+  filterOccurrences,
+  filterUndated,
+  listingMatchesDate,
+  listingMatchesDay,
+  listingMatchesTime,
+  matchesFilters,
+} from "./listings";
+import { matchWeekdays, parseDateInput } from "./day-date-parse";
 import type { Listing } from "./schema";
-import type { Filters } from "./types";
+import type { Filters, Occurrence } from "./types";
 
 function listing(ages: Listing["ages"]): Listing {
   return {
@@ -31,7 +39,10 @@ function listing(ages: Listing["ages"]): Listing {
 
 const filters = (ageBand: string | null): Filters => ({
   query: "",
-  day: null,
+  days: [],
+  date: null,
+  timeFrom: null,
+  timeTo: null,
   ageBand,
   freeOnly: false,
   tags: [],
@@ -99,4 +110,124 @@ test("matches a weekday printed in the schedule", () => {
   assert.equal(listingMatchesDay(weekday, 2), false);
   assert.equal(listingMatchesDay(monthly, 5), true);
   assert.equal(listingMatchesDay(listing(null), 1), false);
+});
+
+test("filters occurrences by specific date, weekday and start-time range", () => {
+  const group: Listing = {
+    ...listing(null),
+    schedule: {
+      kind: "recurring",
+      rrule: "FREQ=WEEKLY;BYDAY=TU",
+      dtstart: "2026-12-15T10:30",
+      durationMins: 60,
+      timezone: "Europe/London",
+    },
+  };
+  const occurrences: Occurrence[] = [
+    { listing: group, start: new Date("2026-12-22T10:30:00Z"), end: null },
+    { listing: group, start: new Date("2026-12-23T15:00:00Z"), end: null },
+    { listing: group, start: new Date("2026-12-29T10:30:00Z"), end: null },
+  ];
+  const base = filters(null);
+
+  assert.deepEqual(
+    filterOccurrences(occurrences, { ...base, date: "2026-12-22" }).map(
+      (occurrence) => occurrence.start.toISOString(),
+    ),
+    ["2026-12-22T10:30:00.000Z"],
+  );
+  assert.equal(
+    filterOccurrences(occurrences, { ...base, days: [2] }).length,
+    2,
+  );
+  assert.equal(
+    filterOccurrences(occurrences, { ...base, days: [2, 3] }).length,
+    3,
+  );
+  assert.equal(
+    filterOccurrences(occurrences, {
+      ...base,
+      timeFrom: "10:00",
+      timeTo: "11:00",
+    }).length,
+    2,
+  );
+  assert.deepEqual(
+    filterOccurrences(occurrences, { ...base, timeFrom: "15:00" }).map(
+      (occurrence) => occurrence.start.toISOString(),
+    ),
+    ["2026-12-23T15:00:00.000Z"],
+  );
+  assert.equal(
+    filterOccurrences(occurrences, {
+      ...base,
+      date: "2026-12-22",
+      timeFrom: "11:00",
+    }).length,
+    0,
+  );
+});
+
+test("admin date and time matchers follow the printed schedule", () => {
+  const group: Listing = {
+    ...listing(null),
+    schedule: {
+      kind: "recurring",
+      rrule: "FREQ=WEEKLY;BYDAY=TU",
+      dtstart: "2026-12-15T10:00",
+      timezone: "Europe/London",
+      slotsByDay: {
+        TU: [{ start: "10:00", end: "10:45" }, { start: "12:00" }],
+      },
+    },
+  };
+
+  assert.equal(listingMatchesDate(group, "2026-12-22"), true);
+  assert.equal(listingMatchesDate(group, "2026-12-23"), false);
+  assert.equal(listingMatchesDate(listing(null), "2026-12-22"), false);
+  assert.equal(listingMatchesTime(group, "10:00", "11:30"), true);
+  assert.equal(listingMatchesTime(group, "11:00", "11:30"), false);
+  assert.equal(listingMatchesTime(group, null, "12:00"), true);
+  assert.equal(listingMatchesTime(listing(null), "10:00", null), false);
+});
+
+test("recognises weekday abbreviations and multiple days", () => {
+  assert.deepEqual(matchWeekdays("wed"), [3]);
+  assert.deepEqual(matchWeekdays("fri"), [5]);
+  assert.deepEqual(matchWeekdays("tues"), [2]);
+  assert.deepEqual(matchWeekdays("s"), []);
+  assert.deepEqual(matchWeekdays("sunday"), [0]);
+});
+
+test("parses several date formats", () => {
+  const today = new Date("2026-12-22T12:00:00Z");
+  for (const input of [
+    "2026-12-22",
+    "22/12/2026",
+    "22-12-26",
+    "22.12.2026",
+    "22/12",
+    "22 Dec 2026",
+    "22nd December 2026",
+    "Dec 22",
+  ]) {
+    assert.equal(parseDateInput(input, today)?.dateKey, "2026-12-22", input);
+  }
+  assert.equal(parseDateInput("31/02/2026", today), null);
+  assert.equal(parseDateInput("wed", today), null);
+});
+
+test("undated listings are hidden by date or time filters but not day filters", () => {
+  const undated = listing(null);
+  const base = filters(null);
+
+  assert.equal(filterUndated([undated], { ...base, days: [2] }).length, 1);
+  assert.equal(
+    filterUndated([undated], { ...base, date: "2026-12-22" }).length,
+    0,
+  );
+  assert.equal(
+    filterUndated([undated], { ...base, timeFrom: "10:00" }).length,
+    0,
+  );
 });

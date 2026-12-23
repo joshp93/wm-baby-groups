@@ -14,7 +14,12 @@ import { httpsCallable } from "firebase/functions";
 import { AddressSearchField } from "@/components/address-search-field";
 import { AdminHeader } from "@/components/admin-header";
 import { FilterBar } from "@/components/filter-bar";
-import { listingMatchesDay, matchesFilters } from "@/lib/listings";
+import {
+  listingMatchesDate,
+  listingMatchesDay,
+  listingMatchesTime,
+  matchesFilters,
+} from "@/lib/listings";
 import { ListingSchema, type Listing } from "@/lib/schema";
 import { buildMonthlySchedule, buildSchedule } from "@/lib/schedule-build";
 import { TAGS } from "@/lib/tags";
@@ -71,7 +76,10 @@ const DAYS: Array<[string, string]> = [
 
 const EMPTY_LIST_FILTERS: Filters = {
   query: "",
-  day: null,
+  days: [],
+  date: null,
+  timeFrom: null,
+  timeTo: null,
   ageBand: null,
   freeOnly: false,
   tags: [],
@@ -302,8 +310,26 @@ function AdminPageContent() {
       records.filter((record) => {
         if (sourceFilter && record.sourceId !== sourceFilter) return false;
         if (
-          listFilters.day !== null &&
-          !listingMatchesDay(record.listing, listFilters.day)
+          listFilters.days.length > 0 &&
+          !listFilters.days.some((day) =>
+            listingMatchesDay(record.listing, day),
+          )
+        ) {
+          return false;
+        }
+        if (
+          listFilters.date !== null &&
+          !listingMatchesDate(record.listing, listFilters.date)
+        ) {
+          return false;
+        }
+        if (
+          (listFilters.timeFrom !== null || listFilters.timeTo !== null) &&
+          !listingMatchesTime(
+            record.listing,
+            listFilters.timeFrom,
+            listFilters.timeTo,
+          )
         ) {
           return false;
         }

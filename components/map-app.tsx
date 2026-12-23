@@ -4,8 +4,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { buildFeatures } from "@/lib/geojson";
 import {
   countByStatus,
+  dateFromKey,
   filterOccurrences,
   filterUndated,
+  formatDateKey,
   summariseListings,
   WINDOW_DAYS,
 } from "@/lib/listings";
@@ -20,7 +22,10 @@ import { ListingList } from "./listing-list";
 
 const EMPTY_FILTERS: Filters = {
   query: "",
-  day: null,
+  days: [],
+  date: null,
+  timeFrom: null,
+  timeTo: null,
   ageBand: null,
   freeOnly: false,
   tags: [],
@@ -76,10 +81,14 @@ export function MapApp() {
     [all],
   );
 
-  const occurrences = useMemo(
-    () => (today ? buildOccurrences(published, today, WINDOW_DAYS) : []),
-    [published, today],
-  );
+  const occurrences = useMemo(() => {
+    if (!today) return [];
+    if (filters.date) {
+      const selectedDate = dateFromKey(filters.date);
+      return selectedDate ? buildOccurrences(published, selectedDate, 1) : [];
+    }
+    return buildOccurrences(published, today, WINDOW_DAYS);
+  }, [published, today, filters.date]);
 
   const visible = useMemo(
     () => filterOccurrences(occurrences, filters),
@@ -120,6 +129,12 @@ export function MapApp() {
     setFilters(EMPTY_FILTERS);
   }, []);
 
+  const resultSuffix = filters.date
+    ? `on ${formatDateKey(filters.date)}`
+    : filters.timeFrom || filters.timeTo
+      ? "matching your time filter"
+      : "in the next two weeks";
+
   const results = loadError ? (
     <div className="px-6 py-10 text-center">
       <p className="text-sm font-medium text-red-700">Couldn&apos;t load listings</p>
@@ -150,21 +165,27 @@ export function MapApp() {
   );
 
   return (
-    <div className="flex h-full min-h-0">
-      <aside className="hidden w-[400px] shrink-0 flex-col border-r border-stone-200 bg-white lg:flex xl:w-[440px]">
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="hidden shrink-0 lg:block">
         <FilterBar
           filters={filters}
           resultCount={summaries.length + undated.length}
           onChange={handleFilterChange}
           onReset={handleReset}
+          resultSuffix={resultSuffix}
+          variant="bar"
         />
-        <div className="min-h-0 flex-1 overflow-y-auto">{results}</div>
-        <footer className="border-t border-stone-200 bg-stone-50 px-4 py-2 text-[11px] text-stone-500">
-          {statusCounts.needs_review ?? 0} records withheld pending review
-        </footer>
-      </aside>
+      </div>
 
-      <div className="relative flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1">
+        <aside className="hidden w-[400px] shrink-0 flex-col border-r border-stone-200 bg-white lg:flex xl:w-[440px]">
+          <div className="min-h-0 flex-1 overflow-y-auto">{results}</div>
+          <footer className="border-t border-stone-200 bg-stone-50 px-4 py-2 text-[11px] text-stone-500">
+            {statusCounts.needs_review ?? 0} records withheld pending review
+          </footer>
+        </aside>
+
+        <div className="relative flex min-w-0 flex-1 flex-col">
         <div className="relative min-h-0 flex-1">
           <MapCanvas
             features={features}
@@ -227,6 +248,7 @@ export function MapApp() {
                     resultCount={summaries.length + undated.length}
                     onChange={handleFilterChange}
                     onReset={handleReset}
+                    resultSuffix={resultSuffix}
                   />
                   {results}
                 </div>
@@ -234,6 +256,7 @@ export function MapApp() {
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

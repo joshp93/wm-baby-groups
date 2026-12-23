@@ -28,7 +28,14 @@ export interface LocationFilter {
 
 export interface Filters {
   query: string;
-  day: number | null;
+  /** Selected weekdays, 0 = Sunday; any selected day matches. */
+  days: number[];
+  /** Specific calendar date, `yyyy-mm-dd`; takes the place of `days`. */
+  date: string | null;
+  /** Earliest session start time, `HH:MM`. */
+  timeFrom: string | null;
+  /** Latest session start time, `HH:MM`. */
+  timeTo: string | null;
   ageBand: string | null;
   freeOnly: boolean;
   tags: string[];

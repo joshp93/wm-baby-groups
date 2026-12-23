@@ -1,3 +1,4 @@
+import { expandSchedule } from "./schedule";
 import type { AgeRange, Filters, Listing, Occurrence } from "./types";
 
 /** Days of sessions shown on the map at once. */
@@ -232,6 +233,113 @@ export function matchesFilters(listing: Listing, filters: Filters): boolean {
 }
 
 /**
+ * Parses a wall-clock date key as midnight UTC.
+ *
+ * @param value Date in `yyyy-mm-dd` form.
+ * @returns Midnight UTC date, or null when malformed.
+ */
+export function dateFromKey(value: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/**
+ * Formats a wall-clock date key in readable UK style.
+ *
+ * @param value Date in `yyyy-mm-dd` form.
+ * @returns e.g. `Tuesday, 22 December 2026`, or the input when malformed.
+ */
+export function formatDateKey(value: string): string {
+  const date = dateFromKey(value);
+  if (!date) return value;
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "UTC",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(date);
+}
+
+/**
+ * Converts an `HH:MM` time to minutes after midnight.
+ *
+ * @param value Time string, or null.
+ * @returns Minutes after midnight, or null when missing or malformed.
+ */
+function timeMinutes(value: string | null): number | null {
+  if (!value) return null;
+  const match = /^(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return null;
+  return hours * 60 + minutes;
+}
+
+/**
+ * Collects the distinct start times printed in a listing's schedule.
+ *
+ * @param listing Listing with a schedule.
+ * @returns Start times in `HH:MM` form.
+ */
+function scheduledStartTimes(listing: Listing): string[] {
+  const schedule = listing.schedule;
+  if (!schedule) return [];
+
+  const starts = new Set<string>();
+  for (const slots of Object.values(schedule.slotsByDay ?? {})) {
+    for (const slot of slots) starts.add(slot.start);
+  }
+  for (const slot of schedule.slots ?? []) starts.add(slot.start);
+  if (starts.size === 0) starts.add(schedule.dtstart.slice(11, 16));
+  return [...starts];
+}
+
+/**
+ * Checks whether a listing has a session on a specific calendar date.
+ *
+ * @param listing Listing to test.
+ * @param dateKey Date in `yyyy-mm-dd` form.
+ * @returns True when the schedule runs on that date.
+ */
+export function listingMatchesDate(listing: Listing, dateKey: string): boolean {
+  if (!listing.schedule) return false;
+  const dayStart = dateFromKey(dateKey);
+  if (!dayStart) return false;
+  const dayEnd = new Date(dayStart.getTime() + 86_400_000);
+  return expandSchedule(listing.schedule, dayStart, dayEnd).length > 0;
+}
+
+/**
+ * Checks whether a listing has any session starting inside a time range.
+ *
+ * @param listing Listing to test.
+ * @param from Earliest start time `HH:MM`, or null.
+ * @param to Latest start time `HH:MM`, or null.
+ * @returns True when at least one printed start time falls in the range.
+ */
+export function listingMatchesTime(
+  listing: Listing,
+  from: string | null,
+  to: string | null,
+): boolean {
+  if (!listing.schedule) return false;
+  const fromMinutes = timeMinutes(from);
+  const toMinutes = timeMinutes(to);
+  if (fromMinutes === null && toMinutes === null) return true;
+
+  return scheduledStartTimes(listing).some((start) => {
+    const minutes = timeMinutes(start);
+    if (minutes === null) return false;
+    if (fromMinutes !== null && minutes < fromMinutes) return false;
+    if (toMinutes !== null && minutes > toMinutes) return false;
+    return true;
+  });
+}
+
+/**
  * Great-circle distance between two points in miles.
  *
  * @param fromLat First latitude.
@@ -299,7 +407,9 @@ export function listingMatchesDay(listing: Listing, day: number): boolean {
 /**
  * Applies the UI filters to a list of sessions.
  *
- * Activity chips are OR-ed; age, day, price and text filters are AND-ed.
+ * Activity chips and selected weekdays are OR-ed; age, date, time, price and
+ * text filters are AND-ed. A time filter compares the session's start time,
+ * inclusively.
  *
  * @param occurrences Sessions to filter.
  * @param filters Active filter state.
@@ -309,23 +419,47 @@ export function filterOccurrences(
   occurrences: Occurrence[],
   filters: Filters,
 ): Occurrence[] {
-  return occurrences.filter(
-    ({ listing, start }) =>
-      (filters.day === null || weekdayOf(start) === filters.day) &&
-      matchesFilters(listing, filters),
-  );
+  const fromMinutes = timeMinutes(filters.timeFrom);
+  const toMinutes = timeMinutes(filters.timeTo);
+
+  return occurrences.filter(({ listing, start }) => {
+    if (
+      filters.date !== null &&
+      start.toISOString().slice(0, 10) !== filters.date
+    ) {
+      return false;
+    }
+    if (filters.days.length > 0 && !filters.days.includes(weekdayOf(start))) {
+      return false;
+    }
+    if (fromMinutes !== null || toMinutes !== null) {
+      const minutes = start.getUTCHours() * 60 + start.getUTCMinutes();
+      if (fromMinutes !== null && minutes < fromMinutes) return false;
+      if (toMinutes !== null && minutes > toMinutes) return false;
+    }
+    return matchesFilters(listing, filters);
+  });
 }
 
 /**
  * Selects published listings that have no schedule.
  *
- * These cannot be placed on a day, so the day filter does not apply to them.
+ * These cannot be placed on a day, so day/date/time filters do not apply to
+ * them, except that undated listings are hidden once a specific date or time
+ * filter is active.
  *
  * @param listings Listings to filter.
  * @param filters Active filter state.
  * @returns Undated listings that match the other filters.
  */
 export function filterUndated(listings: Listing[], filters: Filters): Listing[] {
+  if (
+    filters.date !== null ||
+    filters.timeFrom !== null ||
+    filters.timeTo !== null
+  ) {
+    return [];
+  }
   return listings.filter(
     (listing) => !listing.schedule && matchesFilters(listing, filters),
   );
