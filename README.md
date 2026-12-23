@@ -414,15 +414,16 @@ Two details worth keeping:
 
 - Map with clustered pins, colour-coded by activity type, expanding on click.
 - Filters: on desktop a full-width bar sits above the results list and map
-  (mobile keeps the scrollable sheet). The first control is a combined
-  day/date box: type day names/abbreviations to add weekdays, type dates in
-  several formats (e.g. `22/12/2026`, `2026-12-22`, `22 Dec`) or use the
-  calendar picker for one exact date (which replaces weekday filters). Then
-  free-text, start-time range, address/postcode autocomplete (Photon via a
-  server-side proxy with Nominatim fallback, plus postcodes.io) with a 1–20
-  mile radius and visible radius circle/centre on the map, age band, free
-  only and activity chips. Selected weekdays and activity chips are OR-ed;
-  everything else is AND-ed.
+  (mobile keeps the scrollable sheet), ordered address → day/date → free text
+  → start-time range. The combined day/date box accepts day names/abbreviations
+  to add weekdays, several date formats (e.g. `22/12/2026`, `2026-12-22`,
+  `22 Dec`) or the calendar picker for one exact date (which replaces weekday
+  filters). Address/postcode autocomplete uses Photon via a server-side proxy
+  with Nominatim fallback plus postcodes.io, with a 1–20 mile radius and
+  visible radius circle/centre on the map. Free only is the first chip,
+  followed by age band and activity chips. Selected weekdays and activity
+  chips are OR-ed; everything else is AND-ed. The result count sits in the
+  footer after the results, before the withheld-for-review count.
 - Sessions listed by day over a rolling 14-day window, with "Today"/"Tomorrow"
   headings; selecting a row opens a scrollable detail card.
 - Detail card with next sessions, address, cost, contact (when printed), source

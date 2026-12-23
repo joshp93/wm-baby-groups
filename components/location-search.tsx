@@ -229,13 +229,13 @@ export function LocationSearch({
   );
 
   const radiusSelect = (
-    <label className="flex shrink-0 items-center gap-1.5 text-xs text-stone-600">
+    <label className="flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-stone-600">
       Within
       <select
         value={radiusMiles}
         onChange={(event) => onRadiusChange(Number(event.target.value))}
         disabled={!location}
-        className="rounded-lg border border-stone-200 bg-white px-2 py-1.5 text-xs font-medium text-stone-700 outline-none focus:border-teal-600 disabled:cursor-not-allowed disabled:bg-stone-50 disabled:text-stone-400"
+        className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 text-sm text-stone-900 outline-none focus:border-teal-600 focus:bg-white focus:ring-2 focus:ring-teal-600/20 disabled:cursor-not-allowed disabled:bg-stone-100 disabled:text-stone-400"
       >
         {RADIUS_OPTIONS.map((miles) => (
           <option key={miles} value={miles}>

@@ -402,8 +402,9 @@ export function MapCanvas({
       resizeObserver = new ResizeObserver(() => {
         if (!map) return;
         const center = map.getCenter();
+        const moving = map.isMoving();
         map.resize();
-        map.setCenter(center);
+        if (!moving && !map.isMoving()) map.setCenter(center);
       });
       resizeObserver.observe(container);
     })();
@@ -445,13 +446,18 @@ export function MapCanvas({
     if (!feature) return;
 
     const isNarrow = window.innerWidth < 1024;
-
-    map.flyTo({
-      center: feature.geometry.coordinates as [number, number],
-      zoom: Math.max(map.getZoom(), 15.2),
-      duration: 700,
-      offset: isNarrow ? [0, -150] : [190, 0],
+    const frame = window.requestAnimationFrame(() => {
+      if (!mapRef.current) return;
+      map.resize();
+      map.flyTo({
+        center: feature.geometry.coordinates as [number, number],
+        zoom: Math.max(map.getZoom(), 15.2),
+        duration: 700,
+        offset: isNarrow ? [0, -150] : [190, 0],
+      });
     });
+
+    return () => window.cancelAnimationFrame(frame);
   }, [selectedId]);
 
   return <div ref={containerRef} className="h-full w-full" />;
