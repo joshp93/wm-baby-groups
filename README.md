@@ -425,7 +425,9 @@ Two details worth keeping:
   chips are OR-ed; everything else is AND-ed. The result count sits in the
   footer after the results, before the withheld-for-review count.
 - Sessions listed by day over a rolling 14-day window, with "Today"/"Tomorrow"
-  headings; selecting a row opens a scrollable detail card.
+  headings; selecting a row opens a scrollable detail card. When several
+  listings share the same map point, clicking it opens a chooser listing their
+  titles before showing the full detail card.
 - Detail card with next sessions, address, cost, contact (when printed), source
   attribution, optional booking URL or free-text booking note and "checked N
   days ago".

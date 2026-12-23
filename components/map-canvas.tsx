@@ -113,6 +113,8 @@ interface MapCanvasProps {
   location: LocationFilter | null;
   radiusMiles: number;
   onSelect: (id: string | null) => void;
+  /** Called with every listing id when a click hits several at one location. */
+  onAmbiguous: (ids: string[]) => void;
 }
 
 /**
@@ -185,6 +187,7 @@ export function MapCanvas({
   location,
   radiusMiles,
   onSelect,
+  onAmbiguous,
 }: MapCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -192,12 +195,14 @@ export function MapCanvas({
   const locationRef = useRef(location);
   const radiusRef = useRef(radiusMiles);
   const onSelectRef = useRef(onSelect);
+  const onAmbiguousRef = useRef(onAmbiguous);
 
   useEffect(() => {
     dataRef.current = features;
     locationRef.current = location;
     radiusRef.current = radiusMiles;
     onSelectRef.current = onSelect;
+    onAmbiguousRef.current = onAmbiguous;
   });
 
   useEffect(() => {
@@ -371,8 +376,24 @@ export function MapCanvas({
         });
 
         map.on("click", "unclustered", (event) => {
-          const id = event.features?.[0]?.properties?.id;
-          if (typeof id === "string") onSelectRef.current(id);
+          const clicked = event.features?.[0];
+          if (!clicked) return;
+          const clickedId = clicked.properties?.id;
+          const coordinates = (clicked.geometry as Point).coordinates;
+          const locationKey = `${coordinates[0].toFixed(5)},${coordinates[1].toFixed(5)}`;
+          const ids = new Set<string>();
+
+          for (const feature of dataRef.current.features) {
+            const [lng, lat] = feature.geometry.coordinates;
+            if (`${lng.toFixed(5)},${lat.toFixed(5)}` !== locationKey) continue;
+            const id = feature.properties?.id;
+            if (typeof id === "string") ids.add(id);
+          }
+          if (ids.size === 0 && typeof clickedId === "string") ids.add(clickedId);
+
+          const matches = [...ids];
+          if (matches.length > 1) onAmbiguousRef.current(matches);
+          else if (matches.length === 1) onSelectRef.current(matches[0]);
         });
 
         map.on("click", (event) => {

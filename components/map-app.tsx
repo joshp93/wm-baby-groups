@@ -17,8 +17,9 @@ import type { Filters, Listing } from "@/lib/types";
 import { useMounted } from "@/lib/use-mounted";
 import { FilterBar } from "./filter-bar";
 import { ListingDetail } from "./listing-detail";
-import { MapCanvas } from "./map-canvas";
+import { ListingPicker } from "./listing-picker";
 import { ListingList } from "./listing-list";
+import { MapCanvas } from "./map-canvas";
 
 const EMPTY_FILTERS: Filters = {
   query: "",
@@ -72,6 +73,7 @@ export function MapApp() {
   }, [reloadKey]);
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [candidateIds, setCandidateIds] = useState<string[]>([]);
   const [sheetOpen, setSheetOpen] = useState(false);
 
   const all = useMemo(() => listings ?? [], [listings]);
@@ -106,6 +108,15 @@ export function MapApp() {
     ? (all.find((listing) => listing.id === selectedId) ?? null)
     : null;
 
+  const candidateListings = useMemo(() => {
+    if (candidateIds.length === 0) return [];
+    const byId = new Map(published.map((listing) => [listing.id, listing]));
+    return candidateIds
+      .map((id) => byId.get(id))
+      .filter((listing): listing is Listing => Boolean(listing))
+      .sort((a, b) => a.title.localeCompare(b.title));
+  }, [candidateIds, published]);
+
   const selectedSessions = useMemo(
     () =>
       selectedId
@@ -116,16 +127,25 @@ export function MapApp() {
 
   const handleSelect = useCallback((id: string | null) => {
     setSelectedId(id);
+    setCandidateIds([]);
     if (id) setSheetOpen(false);
+  }, []);
+
+  const handleAmbiguous = useCallback((ids: string[]) => {
+    setSelectedId(null);
+    setCandidateIds(ids);
+    setSheetOpen(false);
   }, []);
 
   const handleFilterChange = useCallback((patch: Partial<Filters>) => {
     setSelectedId(null);
+    setCandidateIds([]);
     setFilters((current) => ({ ...current, ...patch }));
   }, []);
 
   const handleReset = useCallback(() => {
     setSelectedId(null);
+    setCandidateIds([]);
     setFilters(EMPTY_FILTERS);
   }, []);
 
@@ -199,6 +219,7 @@ export function MapApp() {
             location={filters.location}
             radiusMiles={filters.radiusMiles}
             onSelect={handleSelect}
+            onAmbiguous={handleAmbiguous}
           />
 
           {selectedListing && today ? (
@@ -225,9 +246,33 @@ export function MapApp() {
               />
             </div>
           ) : null}
+
+          {candidateListings.length > 0 ? (
+            <div className="pointer-events-none absolute bottom-4 left-4 z-30 hidden w-[380px] lg:block">
+              <div className="pointer-events-auto">
+                <ListingPicker
+                  listings={candidateListings}
+                  onSelect={handleSelect}
+                  onClose={() => handleSelect(null)}
+                  className="max-h-[calc(100dvh-6rem)]"
+                />
+              </div>
+            </div>
+          ) : null}
+
+          {candidateListings.length > 0 ? (
+            <div className="absolute inset-x-0 bottom-0 z-30 p-3 lg:hidden">
+              <ListingPicker
+                listings={candidateListings}
+                onSelect={handleSelect}
+                onClose={() => handleSelect(null)}
+                className="max-h-[58dvh]"
+              />
+            </div>
+          ) : null}
         </div>
 
-        {selectedListing ? null : (
+        {selectedListing || candidateListings.length > 0 ? null : (
           <div className="z-20 shrink-0 lg:hidden">
             <div className="rounded-t-2xl border-t border-stone-200 bg-white shadow-[0_-8px_30px_-12px_rgba(28,25,23,0.35)]">
               <button
